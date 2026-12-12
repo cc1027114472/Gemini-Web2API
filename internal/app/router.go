@@ -152,9 +152,11 @@ func securityHeaders(c *gin.Context) {
 	c.Next()
 }
 
-// compressAdmin 以 gzip 压缩管理接口发给接受 gzip 的客户端的 JSON、CSV 与事件流响应
+// compressAdmin 以 gzip 压缩管理接口发给接受 gzip 的客户端的 JSON 与 CSV 响应。
+// text/event-stream 必须排除：gzip 写缓冲会把事件攒到缓冲区满才下发，
+// 浏览器默认带 Accept-Encoding: gzip，会把 /api/events 卡成"一直无事件"。
 func compressAdmin(next http.Handler) http.Handler {
-	wrap, err := gzhttp.NewWrapper(gzhttp.ContentTypes([]string{"application/json", "text/csv", "text/event-stream"}))
+	wrap, err := gzhttp.NewWrapper(gzhttp.ContentTypes([]string{"application/json", "text/csv"}))
 	if err != nil {
 		panic(err)
 	}
