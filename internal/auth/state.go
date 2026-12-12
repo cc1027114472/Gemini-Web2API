@@ -51,6 +51,7 @@ type Metadata struct {
 	Proxy          string         `json:"proxy,omitempty"`
 	Source         ImportSource   `json:"source,omitempty"`
 	Language       string         `json:"language,omitempty"`
+	Timezone       string         `json:"timezone,omitempty"`
 	AuthUser       int            `json:"authUser,omitempty"`
 	OAuth          *OAuthMaterial `json:"oauth,omitempty"`
 	BoundSession   *BoundSession  `json:"boundSession,omitempty"`
@@ -185,6 +186,7 @@ func Inherit(path string, metadata Metadata) Metadata {
 		metadata.Disabled = previous.state.Metadata.Disabled
 		metadata.PairingRenewal = previous.state.Metadata.PairingRenewal
 		metadata.Proxy = cmp.Or(metadata.Proxy, previous.state.Metadata.Proxy)
+		metadata.Timezone = cmp.Or(metadata.Timezone, previous.state.Metadata.Timezone)
 	}
 	return metadata
 }
@@ -224,6 +226,7 @@ func (f *File) Account() LoadedAccount {
 		ID:       f.state.Metadata.ID,
 		Cookies:  GeminiCookies(f.state.Cookies),
 		Language: f.state.Metadata.Language,
+		Timezone: f.state.Metadata.Timezone,
 		AuthUser: f.state.Metadata.AuthUser,
 		Chrome:   gemini.ChromeVersion(f.state.Metadata.ID),
 	}
@@ -260,6 +263,14 @@ func (f *File) SetProxy(proxy string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.state.Metadata.Proxy = strings.TrimSpace(proxy)
+	return f.writeLocked()
+}
+
+// SetTimezone 修改账号绑定的 IANA 时区并写回，空值表示沿用本机时区
+func (f *File) SetTimezone(timezone string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.state.Metadata.Timezone = strings.TrimSpace(timezone)
 	return f.writeLocked()
 }
 

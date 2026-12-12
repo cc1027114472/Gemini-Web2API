@@ -3,13 +3,21 @@
 package gemini
 
 import (
+	"os"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/windows/registry"
 )
 
 // localTimezone 返回本机的 IANA 时区名，注册表中的 Windows 时区名经 CLDR 对照表换算
 func localTimezone() string {
+	// TZ 优先：便于在同一台机器上按区运行，注册表只作为兜底
+	if zone := strings.TrimSpace(os.Getenv("TZ")); zone != "" {
+		if _, err := time.LoadLocation(zone); err == nil {
+			return zone
+		}
+	}
 	key, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Control\TimeZoneInformation`, registry.QUERY_VALUE)
 	if err != nil {
 		return fallbackTimezone

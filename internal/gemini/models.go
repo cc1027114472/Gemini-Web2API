@@ -583,23 +583,23 @@ const fallbackTimezone = "UTC"
 var hostTimezone = localTimezone()
 
 // buildModelHeader 构造生成会话的模型扩展头 protobuf：模型、界面语言、会话类型、功能编号、账号层级编码、思考强度、客户端标识、构建标签、请求计时与第 27 槽本机时区，chatMode 为 Temporary Chat 1、普通会话 0，确认 Deep Research 计划时为空
-func buildModelHeader(features []int, model Model, language string, chatMode any, tier int, thinkingLevel ThinkingLevel, clientID string, buildLabel string, timing []any) []byte {
-	return buildAccountModelHeader(features, model, language, chatMode, tier, 0, thinkingLevel, clientID, buildLabel, timing)
+func buildModelHeader(features []int, model Model, language string, chatMode any, tier int, thinkingLevel ThinkingLevel, clientID string, buildLabel string, timing []any, tz string) []byte {
+	return buildAccountModelHeader(features, model, language, chatMode, tier, 0, thinkingLevel, clientID, buildLabel, timing, tz)
 }
 
 // withVariantAndTimezone 返回在第 24 槽写入变体键（非空时）并在第 27 槽写入本机 IANA 时区的客户端头
-func withVariantAndTimezone(header []any, variant string) []any {
+func withVariantAndTimezone(header []any, variant string, tz string) []any {
 	for len(header) < 27 {
 		header = append(header, nil)
 	}
 	if variant != "" {
 		header[24] = variant
 	}
-	return append(header, hostTimezone)
+	return append(header, zoneNameOrDefault(tz))
 }
 
 // buildGenericHeader 构造 batchexecute 请求使用的客户端头，不含第 19 槽计时，mode 与 level 为零时对应槽为空，variant 非空时写在第 24 槽，第 27 槽写入本机时区
-func buildGenericHeader(features []int, language string, clientID string, buildLabel string, mode int, variant string, level ThinkingLevel) string {
+func buildGenericHeader(features []int, language string, clientID string, buildLabel string, mode int, variant string, level ThinkingLevel, tz string) string {
 	var modeSlot, levelSlot any
 	if mode != 0 {
 		modeSlot = mode
@@ -607,12 +607,12 @@ func buildGenericHeader(features []int, language string, clientID string, buildL
 	if level != 0 {
 		levelSlot = int(level)
 	}
-	header, _ := json.Marshal(withVariantAndTimezone([]any{1, nil, nil, nil, nil, nil, language, nil, features, nil, nil, nil, nil, nil, modeSlot, levelSlot, clientID, []string{buildLabel}}, variant))
+	header, _ := json.Marshal(withVariantAndTimezone([]any{1, nil, nil, nil, nil, nil, language, nil, features, nil, nil, nil, nil, nil, modeSlot, levelSlot, clientID, []string{buildLabel}}, variant, tz))
 	return string(header)
 }
 
 // buildConversationHeader 构造会话内 batchexecute 请求的客户端头，第 7 槽为 Temporary Chat 状态，不写模型 hash、层级与第 19 槽计时，第 27 槽写入本机时区
-func buildConversationHeader(features []int, language string, clientID string, buildLabel string, temporaryChat bool, mode int, variant string, level ThinkingLevel) string {
+func buildConversationHeader(features []int, language string, clientID string, buildLabel string, temporaryChat bool, mode int, variant string, level ThinkingLevel, tz string) string {
 	chatMode := 0
 	if temporaryChat {
 		chatMode = 1
@@ -620,13 +620,13 @@ func buildConversationHeader(features []int, language string, clientID string, b
 	header, _ := json.Marshal(withVariantAndTimezone([]any{
 		1, nil, nil, nil, nil, nil, language, chatMode, slices.Concat(features, features),
 		nil, nil, nil, nil, nil, mode, int(level), clientID, []string{buildLabel},
-	}, variant))
+	}, variant, tz))
 	return string(header)
 }
 
 // requestTiming 返回网页客户端头末尾的耗时、发送时间与本机时区，elapsed 为毫秒，发送时间取 now 的整毫秒
-func requestTiming(elapsed float64, now time.Time) []any {
-	return []any{pageDuration(elapsed), pageDuration(float64(now.UnixMilli())), hostTimezone}
+func requestTiming(elapsed float64, now time.Time, tz string) []any {
+	return []any{pageDuration(elapsed), pageDuration(float64(now.UnixMilli())), zoneNameOrDefault(tz)}
 }
 
 // pageDuration 按官网页面脚本把毫秒数拆为 [秒,纳秒]，值为 0 的项写 null，末尾的 null 省略

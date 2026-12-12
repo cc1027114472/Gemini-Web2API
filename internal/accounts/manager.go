@@ -640,6 +640,26 @@ func (m *Manager) SetProxy(accountID string, proxy string) error {
 	return m.restart(entry.account)
 }
 
+// SetTimezone 修改账号绑定的 IANA 时区并重新初始化账号，空值表示沿用本机时区
+func (m *Manager) SetTimezone(accountID string, timezone string) error {
+	timezone = strings.TrimSpace(timezone)
+	if timezone != "" {
+		if _, err := time.LoadLocation(timezone); err != nil {
+			return fmt.Errorf("时区 %q 无效: %w", timezone, err)
+		}
+	}
+	defer m.operate(accountID)()
+	entry, err := m.stop(accountID)
+	if err != nil {
+		return err
+	}
+	if err := entry.account.File.SetTimezone(timezone); err != nil {
+		return err
+	}
+	logging.Info(accountID, "账号时区已更新", "时区", cmp.Or(timezone, "本机"))
+	return m.restart(entry.account)
+}
+
 // TemporaryClient 以停用账号当前的认证状态新建并初始化一个不进入账号池的客户端，账号保持停用
 func (m *Manager) TemporaryClient(ctx context.Context, accountID string) (*gemini.Client, error) {
 	m.mu.Lock()
@@ -877,12 +897,12 @@ func (m *Manager) DiscoverBrowser(ctx context.Context, address string, proxy str
 }
 
 // ImportCookie 从 Cookie Header、浏览器导出的 JSON 或 Netscape cookies.txt 导入账号并启动
-func (m *Manager) ImportCookie(ctx context.Context, cookies string, id string, proxy string, authUser int) (string, error) {
+func (m *Manager) ImportCookie(ctx context.Context, cookies string, id string, proxy string, authUser int, timezone string) (string, error) {
 	resolvedProxy, err := m.ResolveProxy(proxy)
 	if err != nil {
 		return "", err
 	}
-	path, _, err := chromeauth.ImportCookies(ctx, chromeauth.CookieImportOptions{Cookies: cookies, ID: id, Output: m.Settings().AuthDir, Proxy: resolvedProxy, RequestProxy: m.importProxy(), AuthUser: authUser})
+	path, _, err := chromeauth.ImportCookies(ctx, chromeauth.CookieImportOptions{Cookies: cookies, ID: id, Output: m.Settings().AuthDir, Proxy: resolvedProxy, RequestProxy: m.importProxy(), AuthUser: authUser, Timezone: strings.TrimSpace(timezone)})
 	if err != nil {
 		return "", err
 	}

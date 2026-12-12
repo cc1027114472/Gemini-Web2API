@@ -24,6 +24,8 @@ type AccountSource struct {
 	ID       string
 	Cookies  []Cookie
 	Language string
+	// Timezone 是账号绑定的 IANA 时区名，空值表示沿用本机时区
+	Timezone string
 	// AuthUser 是目标账号在多账号 Cookie 中的序号，对应官网地址 /u/N，0 为默认账号
 	AuthUser int
 	// Chrome 是账号绑定的 Chrome 主版本，0 为版本池中最新的版本

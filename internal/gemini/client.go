@@ -39,6 +39,10 @@ type Client struct {
 	mediaClient tls_client.HttpClient
 	accountID   string
 	language    string
+	// timezone 是账号绑定的 IANA 时区名，空值表示沿用本机时区
+	timezone string
+	// timezoneLoc 是 timezone 解析出的时区位置，timezone 为空时为 nil
+	timezoneLoc *time.Location
 	// chrome 是账号绑定的 Chrome 构建
 	chrome      *chromeBuild
 	clientID    string
@@ -175,6 +179,7 @@ func NewClient(source AccountSource, proxyURL string, saveHistory bool) (*Client
 	if language == "" {
 		language = defaultLanguage
 	}
+	timezone, timezoneLoc := resolveTimezone(source.Timezone)
 	concurrency := max(source.Concurrency, 1)
 	chrome, err := chromeBuildFor(source.Chrome)
 	if err != nil {
@@ -197,6 +202,8 @@ func NewClient(source AccountSource, proxyURL string, saveHistory bool) (*Client
 		mediaClient: mediaClient,
 		accountID:   source.ID,
 		language:    language,
+		timezone:    timezone,
+		timezoneLoc: timezoneLoc,
 		chrome:      chrome,
 		clientID:    clientID,
 		saveHistory: saveHistory,
@@ -622,7 +629,7 @@ func (c *Client) stream(ctx context.Context, request GenerateRequest, emit func(
 		chatMode = nil
 	}
 	tier, enterprise := c.headerTier(bootstrap)
-	modelHeader := buildAccountModelHeader(c.features(), model, bootstrap.Language, chatMode, tier, enterprise, request.ThinkingLevel, c.clientID, bootstrap.BL, c.pageTiming())
+	modelHeader := buildAccountModelHeader(c.features(), model, bootstrap.Language, chatMode, tier, enterprise, request.ThinkingLevel, c.clientID, bootstrap.BL, c.pageTiming(), c.zoneName())
 
 	retryUploadCache := func(err error) (bool, error) {
 		var cacheErr *ProtocolError
@@ -1094,9 +1101,9 @@ func (c *Client) postBatch(ctx context.Context, bootstrap Bootstrap, call batchR
 	}
 	req.URL.RawQuery = c.batchQueryWithID(bootstrap, rpcID, call.sourcePath, call.language, call.reqID)
 	c.applyXHRHeaders(req)
-	header := buildGenericHeader(c.features(), call.language, c.clientID, bootstrap.BL, call.mode, call.variant, call.level)
+	header := buildGenericHeader(c.features(), call.language, c.clientID, bootstrap.BL, call.mode, call.variant, call.level, c.zoneName())
 	if call.conversation {
-		header = buildConversationHeader(c.features(), call.language, c.clientID, bootstrap.BL, call.temporaryChat, call.mode, call.variant, call.level)
+		header = buildConversationHeader(c.features(), call.language, c.clientID, bootstrap.BL, call.temporaryChat, call.mode, call.variant, call.level, c.zoneName())
 	}
 	req.Header.Set("x-goog-ext-525001261-jspb", header)
 	req.Header.Set("x-goog-ext-73010989-jspb", call.extension)
@@ -1299,7 +1306,7 @@ func (c *Client) pageTiming() []any {
 	elapsed := performance - c.timer.last
 	c.timer.last = performance
 	c.timer.mu.Unlock()
-	return requestTiming(elapsed, now)
+	return requestTiming(elapsed, now, c.zoneName())
 }
 
 // pageURL 返回目标账号在官网下的页面或接口地址

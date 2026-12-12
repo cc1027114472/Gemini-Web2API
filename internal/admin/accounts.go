@@ -139,8 +139,9 @@ func (h *handler) updateAccount(c *gin.Context) {
 		return
 	}
 	var input struct {
-		Enabled *bool   `json:"enabled"`
-		Proxy   *string `json:"proxy"`
+		Enabled  *bool   `json:"enabled"`
+		Proxy    *string `json:"proxy"`
+		Timezone *string `json:"timezone"`
 	}
 	if !bindJSON(c, &input) {
 		return
@@ -148,6 +149,9 @@ func (h *handler) updateAccount(c *gin.Context) {
 	var err error
 	if input.Proxy != nil {
 		err = h.Accounts.SetProxy(id, strings.TrimSpace(*input.Proxy))
+	}
+	if err == nil && input.Timezone != nil {
+		err = h.Accounts.SetTimezone(id, strings.TrimSpace(*input.Timezone))
 	}
 	if err == nil && input.Enabled != nil {
 		err = h.Accounts.SetEnabled(id, *input.Enabled)
@@ -317,6 +321,8 @@ func (h *handler) discoverBrowser(c *gin.Context) {
 type cookieImportAccount struct {
 	Email    string `json:"email"`
 	AuthUser int    `json:"auth_user"`
+	// Timezone 是该账号绑定的 IANA 时区名，空值表示沿用本机时区
+	Timezone string `json:"timezone,omitempty"`
 }
 
 // startCookieImportTask 启动批量 Cookie 导入任务并返回 202，浏览器导入与 Cookie 导入共用该入口
@@ -328,7 +334,7 @@ func (h *handler) startCookieImportTask(c *gin.Context, kind string, cookies str
 	proxy = strings.TrimSpace(proxy)
 	task := h.tasks.start(c.Request.Context(), kind, labels, func(ctx context.Context, index int) error {
 		account := accounts[index]
-		_, err := h.Accounts.ImportCookie(ctx, cookies, account.Email, proxy, account.AuthUser)
+		_, err := h.Accounts.ImportCookie(ctx, cookies, account.Email, proxy, account.AuthUser, account.Timezone)
 		return err
 	})
 	c.JSON(http.StatusAccepted, gin.H{"task": task})

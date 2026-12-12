@@ -86,6 +86,8 @@ type AccountStatus struct {
 	Source           string            `json:"source,omitempty"`
 	Profile          string            `json:"profile,omitempty"`
 	Proxy            string            `json:"proxy,omitempty"`
+	// Timezone 是账号生效的 IANA 时区名
+	Timezone         string            `json:"timezone,omitempty"`
 	ProxySource      string            `json:"proxy_source,omitempty"`
 	FixedProxy       string            `json:"fixed_proxy,omitempty"`
 	Tier             string            `json:"tier,omitempty"`
@@ -1251,6 +1253,7 @@ func (e *accountEntry) status(now time.Time) AccountStatus {
 	sort.Slice(status.ModelCooldowns, func(i, j int) bool { return status.ModelCooldowns[i].Model < status.ModelCooldowns[j].Model })
 	if e.Client != nil {
 		status.Pending = e.Client.Pending()
+		status.Timezone = e.Client.Timezone()
 		if e.State != StateInitializing && e.State != StateDisabled {
 			for _, model := range e.Client.Models() {
 				status.Models = append(status.Models, model.ID)

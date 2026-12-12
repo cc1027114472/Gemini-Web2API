@@ -210,7 +210,7 @@ func (c *Client) processFile(ctx context.Context, bootstrap Bootstrap, model Mod
 	header, err := json.Marshal(withVariantAndTimezone([]any{
 		1, nil, nil, nil, model.Hash, nil, bootstrap.Language, nil, c.features(), nil, nil, nil, nil, nil, model.Mode, int(level), c.clientID,
 		[]string{bootstrap.BL},
-	}, model.Variant))
+	}, model.Variant, c.zoneName()))
 	if err != nil {
 		return "", err
 	}

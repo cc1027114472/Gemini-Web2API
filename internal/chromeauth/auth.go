@@ -77,6 +77,8 @@ type pendingImport struct {
 type CookieImportOptions struct {
 	Cookies string
 	ID      string
+	// Timezone 是账号绑定的 IANA 时区名，空值表示沿用本机时区
+	Timezone string
 	Output  string
 	// Proxy 是写入账号的固定代理，RequestProxy 是没有固定代理时验证请求使用的代理
 	Proxy        string
@@ -145,7 +147,7 @@ func ImportCookies(ctx context.Context, options CookieImportOptions) (string, in
 	}
 	metadata, requestProxy, err := importIdentity(path, auth.Metadata{
 		ID: id, Proxy: options.Proxy, Source: auth.ImportSource{Browser: "cookie-header"},
-		Language: defaultImportLanguage, AuthUser: options.AuthUser,
+		Language: defaultImportLanguage, AuthUser: options.AuthUser, Timezone: options.Timezone,
 	}, options.RequestProxy)
 	if err != nil {
 		return "", 0, err
@@ -435,7 +437,8 @@ func validateAndWriteImports(ctx context.Context, pending []pendingImport) ([]st
 		sourceID := cmp.Or(item.state.Metadata.ID, "cookie")
 		source := gemini.AccountSource{
 			ID: sourceID, Cookies: auth.GeminiCookies(item.state.Cookies),
-			Language: item.state.Metadata.Language, AuthUser: item.state.Metadata.AuthUser, Chrome: gemini.ChromeVersion(sourceID),
+			Language: item.state.Metadata.Language, Timezone: item.state.Metadata.Timezone,
+			AuthUser: item.state.Metadata.AuthUser, Chrome: gemini.ChromeVersion(sourceID),
 			DisableTelemetry: true,
 			Save: func(cookies []gemini.Cookie) error {
 				item.state.Cookies = auth.StateCookies(cookies)

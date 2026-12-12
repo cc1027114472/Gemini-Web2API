@@ -357,8 +357,8 @@ func (c *Client) clearcutAuthValue() string {
 }
 
 // clearcutTZOffsetSeconds 返回与页面 JavaScript Date.getTimezoneOffset()*60 一致的时区偏移秒数（UTC+8 为 -28800）
-func clearcutTZOffsetSeconds(now time.Time) int {
-	_, east := now.Zone()
+func (c *Client) clearcutTZOffsetSeconds(now time.Time) int {
+	_, east := now.In(c.zone()).Zone()
 	return -east
 }
 
@@ -410,7 +410,7 @@ func make2060Event(tsMs int64, tz int, expToken string, seq int64, veJSON string
 
 // sendClearcut2060PageLoad 发送首页加载期的两个 Clearcut 2060 批次（Batch 1：343537/283462/359378；Batch 2：343537/359378）
 func (c *Client) sendClearcut2060PageLoad(ctx context.Context, bootstrap Bootstrap, now time.Time, navStarted time.Time) {
-	tz := clearcutTZOffsetSeconds(now)
+	tz := c.clearcutTZOffsetSeconds(now)
 	navMs := navStarted.UnixMilli()
 	t1 := now.UnixMilli()
 	t2 := t1 + 60
@@ -486,7 +486,7 @@ func (c *Client) sendClearcut2060PageLoad(ctx context.Context, bootstrap Bootstr
 // sendClearcut2060Turn 发送提示词提交与回答容器挂载的 Clearcut 2060 批次（含输入交互 356556、提交交互 173899 与当前模型 hash）
 func (c *Client) sendClearcut2060Turn(ctx context.Context, bootstrap Bootstrap, model Model, sendAt time.Time) {
 	now := time.Now()
-	tz := clearcutTZOffsetSeconds(now)
+	tz := c.clearcutTZOffsetSeconds(now)
 	tSend := sendAt.UnixMilli()
 	tMount := max(now.UnixMilli(), tSend+500)
 
@@ -656,7 +656,7 @@ func (c *Client) sendClearcut2060Turn(ctx context.Context, bootstrap Bootstrap, 
 // sendClearcut373OGB 发送顶栏 OneGoogleBar 加载期 3 条生命周期事件 [1, 179, 130]
 func (c *Client) sendClearcut373OGB(ctx context.Context, bootstrap Bootstrap, navStarted time.Time) {
 	now := time.Now()
-	tz := clearcutTZOffsetSeconds(now)
+	tz := c.clearcutTZOffsetSeconds(now)
 	ogSession := "og-" + newTelemetryUUID()
 	expJSON, _ := pageJSON([]any{nil, nil, bootstrap.Telemetry.OGExpIDs})
 	baseElapsed := max(now.Sub(navStarted).Milliseconds(), 300)
@@ -705,7 +705,7 @@ func (c *Client) sendClearcut373OGB(ctx context.Context, bootstrap Bootstrap, na
 // sendClearcut1957 以 sendBeacon 形态发送 Boq WIZ 交互延迟上报（logSource 1957）
 func (c *Client) sendClearcut1957(ctx context.Context, bootstrap Bootstrap, sendAt time.Time) {
 	now := time.Now()
-	tz := clearcutTZOffsetSeconds(now)
+	tz := c.clearcutTZOffsetSeconds(now)
 	c.telemetry.mu.Lock()
 	c.telemetry.boq1957Seq++
 	seq := c.telemetry.boq1957Seq
@@ -745,7 +745,7 @@ func (c *Client) sendClearcut1957(ctx context.Context, bootstrap Bootstrap, send
 // sendClearcut2392Streamz 以 sendBeacon 形态冲刷 BardChatUi Client Streamz 实测 RPC 计数与初始化耗时（logSource 2392）
 func (c *Client) sendClearcut2392Streamz(ctx context.Context, bootstrap Bootstrap) {
 	now := time.Now()
-	tz := clearcutTZOffsetSeconds(now)
+	tz := c.clearcutTZOffsetSeconds(now)
 
 	c.telemetry.mu.Lock()
 	c.telemetry.streamzSeq++
