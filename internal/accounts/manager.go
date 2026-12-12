@@ -38,6 +38,8 @@ type Settings struct {
 	AuthDir string
 	// Concurrency 是每个账号同时进行的上游请求数
 	Concurrency int
+	// RequireProxy 为 true 时没有可用代理的账号与访客会话被拒绝启动，避免用宿主 IP 直连上游
+	RequireProxy bool
 }
 
 // Manager 为每个账号运行初始化、失败恢复与 Cookie 轮换，并支持运行期增删
@@ -118,6 +120,12 @@ var chromeWaitInterval = guestReloadInterval
 func (m *Manager) launchGuest(previous *managed, firstDone func()) {
 	settings := m.Settings()
 	proxy, source := m.poolProxy(gemini.GuestID)
+	if settings.RequireProxy && strings.TrimSpace(proxy) == "" {
+		// 访客会话没有代理时同样不启动，避免暴露宿主 IP
+		logging.Warn(gemini.GuestID, "访客会话未启动", "原因", "REQUIRE_ACCOUNT_PROXY 已开启但无可用代理")
+		firstDone()
+		return
+	}
 	info := balancer.AccountInfo{Source: balancer.SourceGuest, Proxy: proxy, ProxySource: source}
 	if previous == nil {
 		m.pool.Register(gemini.GuestID, info, false)
@@ -256,6 +264,15 @@ func (m *Manager) launch(account auth.LoadedAccount, previous *managed, firstDon
 	m.accounts[account.ID] = entry
 	settings := m.settings
 	m.mu.Unlock()
+	if settings.RequireProxy && strings.TrimSpace(proxy) == "" {
+		// 宿主是机房 IP，账号无可用代理时直接停用，绝不回退成直连
+		err := errors.New("账号未配置可用代理，已按 REQUIRE_ACCOUNT_PROXY 拒绝直连")
+		m.handover(account.ID, nil, previous)
+		m.pool.MarkFailed(account.ID, err)
+		logging.Error(account.ID, "账号已停用", "原因", err.Error())
+		firstDone()
+		return
+	}
 	if account.Disabled {
 		firstDone()
 		return

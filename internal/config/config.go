@@ -30,6 +30,7 @@ var Defaults = map[string]string{
 	"ADMIN_PASSWORD": "", "API_KEY_ACCOUNTS": "", "FIRST_EVENT_HEDGE": "off", "FIRST_EVENT_HEDGE_MODELS": "gemini-4-carbon", "FIRST_EVENT_TIMEOUT": "off",
 	"NONSTREAM_KEEPALIVE": "true", "FAKE_STREAM": "false",
 	"ACCOUNT_ORDER": "", "MODEL_ACCOUNTS": "", "MAX_ACCOUNT_SWITCHES": "", "MAX_QUOTA_SWITCHES": "off", "ACCOUNT_SWITCH_INTERVAL": "off",
+	"REQUIRE_ACCOUNT_PROXY": "false",
 }
 
 // InvalidValue 是加载时取值无效、改用默认值的配置项，含 API key 的 API_KEY_ACCOUNTS 不记 Value
@@ -70,6 +71,8 @@ type Config struct {
 	PerAccountConcurrency int
 	// RoutingStrategy 为 round-robin 或 fill-first
 	RoutingStrategy string
+	// RequireProxy 为 true 时没有可用代理的账号与访客会话被拒绝启动，避免用宿主 IP 直连上游
+	RequireProxy bool
 	// AdminAuthEnabled 为 true 时管理端要求登录并接受远程访问
 	AdminAuthEnabled bool
 	AdminUsername    string
@@ -157,7 +160,7 @@ func Load() Config {
 	cfg.AccountSwitchInterval = value("ACCOUNT_SWITCH_INTERVAL")
 	for key, target := range map[string]*bool{
 		"GEMINI_SAVE_HISTORY": &cfg.SaveHistory, "GEMINI_CONTINUE_SESSION": &cfg.ContinueSession, "REQUEST_BODY_LOG": &cfg.RequestBodyLog,
-		"ADMIN_AUTH_ENABLED": &cfg.AdminAuthEnabled, "LOG_FILE": &cfg.LogFile,
+		"ADMIN_AUTH_ENABLED": &cfg.AdminAuthEnabled, "LOG_FILE": &cfg.LogFile, "REQUIRE_ACCOUNT_PROXY": &cfg.RequireProxy,
 		"NONSTREAM_KEEPALIVE": &cfg.NonstreamKeepalive, "FAKE_STREAM": &cfg.FakeStream,
 	} {
 		*target, _ = strconv.ParseBool(value(key))
@@ -310,7 +313,7 @@ func Validate(key string, value string) (string, error) {
 			}
 			return strconv.FormatBool(parsed), nil
 		}
-	case "GEMINI_SAVE_HISTORY", "GEMINI_CONTINUE_SESSION", "REQUEST_BODY_LOG", "ADMIN_AUTH_ENABLED", "LOG_FILE", "NONSTREAM_KEEPALIVE", "FAKE_STREAM":
+	case "GEMINI_SAVE_HISTORY", "GEMINI_CONTINUE_SESSION", "REQUEST_BODY_LOG", "ADMIN_AUTH_ENABLED", "LOG_FILE", "NONSTREAM_KEEPALIVE", "FAKE_STREAM", "REQUIRE_ACCOUNT_PROXY":
 		if _, err := strconv.ParseBool(value); err != nil {
 			return "", errors.New("必须是 true 或 false")
 		}
