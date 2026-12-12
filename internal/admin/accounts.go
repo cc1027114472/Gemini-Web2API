@@ -182,6 +182,21 @@ func (h *handler) updateAccountCookie(c *gin.Context) {
 	h.respondAccount(c, id, err)
 }
 
+// exportAccountState 返回账号当前认证状态，供本地控制台在打开环境前回填最新会话而不需要 SSH
+func (h *handler) exportAccountState(c *gin.Context) {
+	id := c.Param("id")
+	if _, ok := h.account(id); !ok {
+		writeError(c, http.StatusNotFound, "account_not_found", "账号不存在")
+		return
+	}
+	data, err := h.Accounts.ExportState(id)
+	if err != nil {
+		writeError(c, http.StatusNotFound, "account_not_found", logging.SanitizeError(err.Error()))
+		return
+	}
+	c.Data(http.StatusOK, "application/json; charset=utf-8", data)
+}
+
 func (h *handler) deleteAccount(c *gin.Context) {
 	id := c.Param("id")
 	if _, ok := h.account(id); !ok {
@@ -323,6 +338,8 @@ type cookieImportAccount struct {
 	AuthUser int    `json:"auth_user"`
 	// Timezone 是该账号绑定的 IANA 时区名，空值表示沿用本机时区
 	Timezone string `json:"timezone,omitempty"`
+	// ChromeMajor 是导入端浏览器的 Chrome 主版本，用于对齐账号的 UA 与 TLS 指纹，0 表示自动
+	ChromeMajor int `json:"chrome_major,omitempty"`
 }
 
 // startCookieImportTask 启动批量 Cookie 导入任务并返回 202，浏览器导入与 Cookie 导入共用该入口
@@ -334,7 +351,7 @@ func (h *handler) startCookieImportTask(c *gin.Context, kind string, cookies str
 	proxy = strings.TrimSpace(proxy)
 	task := h.tasks.start(c.Request.Context(), kind, labels, func(ctx context.Context, index int) error {
 		account := accounts[index]
-		_, err := h.Accounts.ImportCookie(ctx, cookies, account.Email, proxy, account.AuthUser, account.Timezone)
+		_, err := h.Accounts.ImportCookie(ctx, cookies, account.Email, proxy, account.AuthUser, account.Timezone, account.ChromeMajor)
 		return err
 	})
 	c.JSON(http.StatusAccepted, gin.H{"task": task})

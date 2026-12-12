@@ -914,12 +914,12 @@ func (m *Manager) DiscoverBrowser(ctx context.Context, address string, proxy str
 }
 
 // ImportCookie 从 Cookie Header、浏览器导出的 JSON 或 Netscape cookies.txt 导入账号并启动
-func (m *Manager) ImportCookie(ctx context.Context, cookies string, id string, proxy string, authUser int, timezone string) (string, error) {
+func (m *Manager) ImportCookie(ctx context.Context, cookies string, id string, proxy string, authUser int, timezone string, chrome int) (string, error) {
 	resolvedProxy, err := m.ResolveProxy(proxy)
 	if err != nil {
 		return "", err
 	}
-	path, _, err := chromeauth.ImportCookies(ctx, chromeauth.CookieImportOptions{Cookies: cookies, ID: id, Output: m.Settings().AuthDir, Proxy: resolvedProxy, RequestProxy: m.importProxy(), AuthUser: authUser, Timezone: strings.TrimSpace(timezone)})
+	path, _, err := chromeauth.ImportCookies(ctx, chromeauth.CookieImportOptions{Cookies: cookies, ID: id, Output: m.Settings().AuthDir, Proxy: resolvedProxy, RequestProxy: m.importProxy(), AuthUser: authUser, Timezone: strings.TrimSpace(timezone), Chrome: chrome})
 	if err != nil {
 		return "", err
 	}
@@ -946,6 +946,21 @@ func (m *Manager) UpdateAccountCookie(ctx context.Context, id string, expectedEm
 		previousFile.Detach()
 	}
 	return m.addFile(path)
+}
+
+// ExportState 返回账号当前认证状态的 JSON 编码，管理端据此向本地浏览器回填最新会话
+func (m *Manager) ExportState(accountID string) ([]byte, error) {
+	m.mu.Lock()
+	entry := m.accounts[accountID]
+	m.mu.Unlock()
+	if entry == nil || entry.account.File == nil {
+		return nil, fmt.Errorf("账号不存在")
+	}
+	data, err := entry.account.File.JSON()
+	if err != nil {
+		return nil, fmt.Errorf("导出认证状态: %w", err)
+	}
+	return data, nil
 }
 
 // ImportState 校验 setup --remote 上传的认证状态，写入认证目录后新增或更新账号

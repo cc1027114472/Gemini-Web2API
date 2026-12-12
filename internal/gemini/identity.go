@@ -102,6 +102,27 @@ func ChromeUserAgent(major int) string {
 	return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + strconv.Itoa(major) + ".0.0.0 Safari/537.36"
 }
 
+// ResolveChromeMajor 把外部指定的 Chrome 主版本对齐到版本池：0 返回 0 表示按账号自动选择，池外版本取最接近的池内版本
+func ResolveChromeMajor(override int) int {
+	if override <= 0 {
+		return 0
+	}
+	best := chromeBuilds[0].major
+	for _, build := range chromeBuilds {
+		if absInt(build.major-override) < absInt(best-override) {
+			best = build.major
+		}
+	}
+	return best
+}
+
+func absInt(value int) int {
+	if value < 0 {
+		return -value
+	}
+	return value
+}
+
 // NewHTTPClient 创建经代理 proxyURL 访问、TLS 与 HTTP/2 和主版本 major 的 Chrome 稳定版一致的客户端，请求连续 idle 没有收发数据时取消，proxyURL 为空时直连，major 为 0 时为版本池中最新的版本
 func NewHTTPClient(idle time.Duration, proxyURL string, major int) (tls_client.HttpClient, error) {
 	build, err := chromeBuildFor(major)

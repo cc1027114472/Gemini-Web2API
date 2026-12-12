@@ -83,6 +83,7 @@ func Mount(router *gin.Engine, deps Deps) {
 	api.POST("/accounts/:id/verify", h.verifyAccount)
 	api.POST("/accounts/:id/cookie", h.updateAccountCookie)
 	api.POST("/accounts/:id/usage", h.refreshUsage)
+	api.GET("/accounts/:id/storage-state", h.exportAccountState)
 	api.GET("/accounts/import/chrome", h.chromeProfiles)
 	api.POST("/accounts/import/chrome", h.importChrome)
 	api.GET("/accounts/import/browser/addresses", h.browserAddresses)

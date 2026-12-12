@@ -89,6 +89,8 @@ type CookieImportOptions struct {
 	ExpectedEmail string
 	// TargetPath 是就地更新已有账号时的原状态文件路径，非空时保留原账号 ID 并直接覆盖该路径
 	TargetPath string
+	// Chrome 是导入端（浏览器侧）使用的 Chrome 主版本，0 表示按账号自动选择版本池中的构建
+	Chrome int
 }
 
 // Chrome 是一次读取的本机 Chrome 账号，多次导入共用账号发现结果与 App-Bound 主密钥
@@ -147,7 +149,7 @@ func ImportCookies(ctx context.Context, options CookieImportOptions) (string, in
 	}
 	metadata, requestProxy, err := importIdentity(path, auth.Metadata{
 		ID: id, Proxy: options.Proxy, Source: auth.ImportSource{Browser: "cookie-header"},
-		Language: defaultImportLanguage, AuthUser: options.AuthUser, Timezone: options.Timezone,
+		Language: defaultImportLanguage, AuthUser: options.AuthUser, Timezone: options.Timezone, Chrome: options.Chrome,
 	}, options.RequestProxy)
 	if err != nil {
 		return "", 0, err
@@ -179,7 +181,7 @@ func UpdateAccountCookies(ctx context.Context, options CookieImportOptions) (str
 	}
 	metadata, requestProxy, err := importIdentity(path, auth.Metadata{
 		ID: id, Proxy: options.Proxy, Source: auth.ImportSource{Browser: "cookie-header"},
-		Language: defaultImportLanguage,
+		Language: defaultImportLanguage, Chrome: options.Chrome,
 	}, options.RequestProxy)
 	if err != nil {
 		return "", 0, err
@@ -190,7 +192,8 @@ func UpdateAccountCookies(ctx context.Context, options CookieImportOptions) (str
 		sessionCookies := append([]auth.StateCookie(nil), cookies...)
 		source := gemini.AccountSource{
 			ID: id, Cookies: auth.GeminiCookies(sessionCookies),
-			Language: metadata.Language, AuthUser: authUser, Chrome: gemini.ChromeVersion(id),
+			Language: metadata.Language, AuthUser: authUser,
+			Chrome: cmp.Or(gemini.ResolveChromeMajor(options.Chrome), gemini.ChromeVersion(id)),
 			DisableTelemetry: true,
 			Save: func(updated []gemini.Cookie) error {
 				sessionCookies = auth.StateCookies(updated)
@@ -438,7 +441,8 @@ func validateAndWriteImports(ctx context.Context, pending []pendingImport) ([]st
 		source := gemini.AccountSource{
 			ID: sourceID, Cookies: auth.GeminiCookies(item.state.Cookies),
 			Language: item.state.Metadata.Language, Timezone: item.state.Metadata.Timezone,
-			AuthUser: item.state.Metadata.AuthUser, Chrome: gemini.ChromeVersion(sourceID),
+			AuthUser: item.state.Metadata.AuthUser,
+			Chrome: cmp.Or(gemini.ResolveChromeMajor(item.state.Metadata.Chrome), gemini.ChromeVersion(sourceID)),
 			DisableTelemetry: true,
 			Save: func(cookies []gemini.Cookie) error {
 				item.state.Cookies = auth.StateCookies(cookies)
