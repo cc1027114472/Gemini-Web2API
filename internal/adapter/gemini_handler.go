@@ -427,6 +427,21 @@ func geminiToolNames(contents []GeminiContent) map[string]string {
 	return names
 }
 
+// codeFenceInstruction 让上游把代码与尖括号文本一律放进围栏。
+// 官网后端会把正文中首字母大写的尖括号片段当成组件标签重新序列化
+// （例如 <PatrolTask | null> 变成 <PatrolTask null |>、属性按字典序重排、
+// 无引号的 JSX 表达式被补上引号），围栏内的内容不会被改写。
+const codeFenceInstruction = "回答中只要出现代码、标记语言片段或含尖括号的文本，一律放进 Markdown 围栏代码块（\x60\x60\x60 加语言名）里，围栏外不要直接写尖括号标签，也不要省略围栏。"
+
+// codeFenceRequested 判断调用方是否要求上游用代码围栏包裹，由请求头显式开启
+func codeFenceRequested(c *gin.Context) bool {
+	switch strings.ToLower(strings.TrimSpace(c.GetHeader("X-Gemini-Web2API-Code-Fence"))) {
+	case "1", "true", "on", "yes", "fence":
+		return true
+	}
+	return false
+}
+
 func buildGeminiPrompt(c *gin.Context, client *gemini.Client, request GeminiGenerateContentRequest, continuation bool, bridge ToolBridge) (string, []gemini.FileData, error) {
 	toolNames := geminiToolNames(request.Contents)
 	contents := request.Contents
@@ -459,6 +474,9 @@ func buildGeminiPrompt(c *gin.Context, client *gemini.Client, request GeminiGene
 	suffix, err := bridge.PromptSuffix()
 	if err != nil {
 		return "", nil, err
+	}
+	if codeFenceRequested(c) {
+		suffix += "\n\n" + codeFenceInstruction
 	}
 	if last := request.Contents[len(request.Contents)-1]; bridge.URLContext && transcriptRole(last.Role) == "user" {
 		var text strings.Builder

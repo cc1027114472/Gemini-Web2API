@@ -8,13 +8,18 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/Mag1cFall/Gemini-Web2API/internal/logging"
 )
 
 const maxProtocolFrameSize = 64 * 1024 * 1024
@@ -405,6 +410,7 @@ func (d *FrameDecoder) decodeMetadata(payload []any, emit func(Event) error) err
 
 func (d *FrameDecoder) decodeContent(candidate []any, candidateIndex int, emit func(Event) error) error {
 	raw, _ := stringAt(candidate, 1, 0)
+	dumpRawCandidate(raw)
 	text, codes, citations := visibleContent(candidate, raw)
 	if documentChipPattern.MatchString(text) {
 		return retryableProtocolError("官网的回答已完成，但缺少其中的文档内容（Deep Research 报告或 Canvas 文档）", nil)
@@ -467,6 +473,19 @@ func trimTranscriptEnd(text string) string {
 		}
 	}
 	return text
+}
+
+// dumpRawCandidate 在 G2A_DUMP_RAW_DIR 指向的目录里原样落盘上游候选正文，仅用于排查
+// "正文被改写"类问题：可用它对比上游原文与本服务输出，判断改写发生在哪一层
+func dumpRawCandidate(raw string) {
+	dir := os.Getenv("G2A_DUMP_RAW_DIR")
+	if dir == "" {
+		return
+	}
+	name := filepath.Join(dir, fmt.Sprintf("raw-%d-%d.txt", time.Now().UnixNano(), len(raw)))
+	if err := os.WriteFile(name, []byte(raw), 0o644); err != nil {
+		logging.Warn("gemini", "写入原文转储失败", "错误", err.Error())
+	}
 }
 
 // visibleContent 把候选正文原文 raw 转为输出的正文与代码块，返回正文、代码块与引用标记指向的网页来源，代码块偏移为它在正文中的 rune 位置
