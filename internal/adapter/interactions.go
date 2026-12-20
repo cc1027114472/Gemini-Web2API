@@ -265,7 +265,7 @@ func (run interactionRun) execute(c *gin.Context, ctx context.Context, pool *bal
 		return nil, nil, err
 	}
 	if run.policy == sessionCreate {
-		rememberHistory(pool, result, run.system, run.bridge, run.turns, projection)
+		rememberHistory(ctx, pool, result, run.system, run.bridge, run.turns, projection)
 	}
 	object := run.object(interactionStatus(response), result.Accumulator.Usage)
 	object["steps"] = interactionSteps(geminiResponseParts(response), result.Accumulator.Primary().Citations, run.id)

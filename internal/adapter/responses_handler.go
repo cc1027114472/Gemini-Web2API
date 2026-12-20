@@ -120,11 +120,18 @@ func ResponsesHandler(pool *balancer.AccountPool, store *requestdb.Store) gin.Ha
 			writeOpenAIError(c, http.StatusBadRequest, "invalid_request", err.Error())
 			return
 		}
+		// 请求体带完整历史时，显式会话在绑定账号冷却或失效后可按完整历史换号重建网页会话
+		ctx := withToolCallIDs(withFullHistory(c.Request.Context(), responsesInputHasFullHistory(request.Input, bridge.Definitions)), responsesCallIDs(request.Input))
+		c.Request = c.Request.WithContext(ctx)
 		sessionKey := conversationKey(request.PreviousResponseID, conversationID, c.GetHeader("X-Conversation-ID"))
 		var turns []historyTurn
 		if sessionKey == "" {
 			turns = responsesHistoryTurns(request.Input)
+			// 完整前缀历史键优先：命中时直接用当前轮次的会话状态；失效或系统指令变化时用工具调用 ID 兜底
 			sessionKey = continuedHistoryKey(request.Instructions, bridge, turns)
+			if sessionKey == "" {
+				sessionKey = toolSessionKey(responsesCallIDs(request.Input))
+			}
 		}
 		rebuilt, instructionsChanged := rebuiltResponsesRequest(c.Request.Context(), store, request, conversationID)
 		if rebuilt == nil && request.PreviousResponseID != "" && sessionKey == "" {
@@ -148,8 +155,6 @@ func ResponsesHandler(pool *balancer.AccountPool, store *requestdb.Store) gin.Ha
 			})
 			return
 		}
-		ctx := c.Request.Context()
-
 		if request.Stream {
 			setSSEHeaders(c)
 			if request.Background {
@@ -211,7 +216,7 @@ func ResponsesHandler(pool *balancer.AccountPool, store *requestdb.Store) gin.Ha
 				saveFailedResponse(ctx, store, request, responseID, created, writer.fail(c, err))
 				return
 			}
-			rememberHistory(pool, result, request.Instructions, bridge, turns, projection)
+			rememberHistory(ctx, pool, result, request.Instructions, bridge, turns, projection)
 			applyRequestFields(response, request)
 			err = writer.settleOutput(response, result.Accumulator, projection)
 			if !finishResponseJob(responseID) {
@@ -246,7 +251,7 @@ func ResponsesHandler(pool *balancer.AccountPool, store *requestdb.Store) gin.Ha
 			writeOpenAIError(c, http.StatusBadGateway, "output_validation_error", err.Error())
 			return
 		}
-		rememberHistory(pool, result, request.Instructions, bridge, turns, nil)
+		rememberHistory(ctx, pool, result, request.Instructions, bridge, turns, nil)
 		applyRequestFields(response, request)
 		saveResponse(ctx, store, request, responseID, created, response)
 		c.Header("X-Response-ID", responseID)
@@ -284,6 +289,48 @@ func buildResponsesPrompt(c *gin.Context, client *gemini.Client, request Respons
 		chatRequest.TruncateTo = client.ContextWindow()
 	}
 	return buildOpenAIChatPrompt(c, client, chatRequest, continuation, bridge)
+}
+
+// responsesInputHasFullHistory 判断 Responses 输入在展开压缩项后是否自带完整历史：
+// 按提示词的同一转换得到消息后，要求首条非系统消息是 user 且至少有一轮 assistant。
+// 只回传 function_call_output 等工具结果（如配合 previous_response_id 的并行工具回传）不算完整历史，不据此换号重建
+func responsesInputHasFullHistory(raw json.RawMessage, definitions []ToolDefinition) bool {
+	input, err := expandCompaction(raw)
+	if err != nil {
+		return false
+	}
+	messages, err := responsesMessages(input, definitions)
+	if err != nil {
+		return false
+	}
+	return chatMessagesHaveFullHistory(messages)
+}
+
+// responsesCallIDs 返回 Responses 输入项中回传的工具调用与结果 ID，用于工具调用粘性索引
+func responsesCallIDs(raw json.RawMessage) []string {
+	input, err := expandCompaction(raw)
+	if err != nil {
+		return nil
+	}
+	var items []struct {
+		Type   string `json:"type"`
+		CallID string `json:"call_id"`
+		ID     string `json:"id"`
+	}
+	if err := json.Unmarshal(input, &items); err != nil {
+		return nil
+	}
+	var ids []string
+	for _, item := range items {
+		switch item.Type {
+		case "function_call", "custom_tool_call", "local_shell_call", "shell_call", "apply_patch_call", "computer_call",
+			"function_call_output", "custom_tool_call_output", "local_shell_call_output", "shell_call_output", "apply_patch_call_output", "computer_call_output":
+			if id := cmp.Or(item.CallID, item.ID); id != "" {
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids
 }
 
 func responsesMessages(raw json.RawMessage, definitions []ToolDefinition) ([]ChatMessage, error) {

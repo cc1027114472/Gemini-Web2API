@@ -80,12 +80,12 @@ type ModelCooldown struct {
 
 // AccountStatus 是账号的调度状态、层级、冷却与最近错误
 type AccountStatus struct {
-	AccountID        string            `json:"account_id"`
-	State            string            `json:"state"`
-	Enabled          bool              `json:"enabled"`
-	Source           string            `json:"source,omitempty"`
-	Profile          string            `json:"profile,omitempty"`
-	Proxy            string            `json:"proxy,omitempty"`
+	AccountID string `json:"account_id"`
+	State     string `json:"state"`
+	Enabled   bool   `json:"enabled"`
+	Source    string `json:"source,omitempty"`
+	Profile   string `json:"profile,omitempty"`
+	Proxy     string `json:"proxy,omitempty"`
 	// Timezone 是账号生效的 IANA 时区名
 	Timezone         string            `json:"timezone,omitempty"`
 	ProxySource      string            `json:"proxy_source,omitempty"`
@@ -912,6 +912,17 @@ func (p *AccountPool) ClearSession(sessionKey string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	delete(p.sessions, sessionKey)
+}
+
+// SessionBound 报告会话键当前是否存在未过期的账号绑定
+func (p *AccountPool) SessionBound(sessionKey string) bool {
+	if sessionKey == "" {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	binding, ok := p.sessions[sessionKey]
+	return ok && time.Now().Before(binding.ExpiresAt)
 }
 
 // Size 返回当前可接收请求的账号与访客会话数量

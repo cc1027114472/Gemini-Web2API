@@ -180,13 +180,20 @@ func GeminiRouterHandler(pool *balancer.AccountPool, store *requestdb.Store) gin
 			return
 		}
 		setUnsupportedParameters(c, unsupported)
+		// 请求体带完整历史时，显式会话在绑定账号冷却或失效后可按完整历史换号重建网页会话
+		ctx := withToolCallIDs(withFullHistory(c.Request.Context(), geminiContentsHaveFullHistory(request.Contents)), geminiCallIDs(request.Contents))
+		c.Request = c.Request.WithContext(ctx)
 		sessionKey := conversationKey(request.PreviousResponseID, request.ConversationID, c.GetHeader("X-Conversation-ID"))
 		var system string
 		var turns []historyTurn
 		if sessionKey == "" {
 			system = geminiSystemText(request.SystemInstruction)
 			turns = geminiHistoryTurns(request.Contents)
+			// 完整前缀历史键优先：命中时直接用当前轮次的会话状态；失效或系统指令变化时用工具调用 ID 兜底
 			sessionKey = continuedHistoryKey(system, bridge, turns)
+			if sessionKey == "" {
+				sessionKey = toolSessionKey(geminiCallIDs(request.Contents))
+			}
 		}
 		responseID := fmt.Sprintf("resp_%d", time.Now().UnixNano())
 		streaming := method == "streamGenerateContent"
@@ -247,7 +254,7 @@ func GeminiRouterHandler(pool *balancer.AccountPool, store *requestdb.Store) gin
 					return
 				}
 				if index == 0 {
-					rememberHistory(pool, result, system, bridge, turns, projection)
+					rememberHistory(c.Request.Context(), pool, result, system, bridge, turns, projection)
 				}
 				response["candidates"].([]gin.H)[0]["index"] = index
 				if pages := requestPages(c); len(pages) > 0 {
@@ -286,7 +293,7 @@ func GeminiRouterHandler(pool *balancer.AccountPool, store *requestdb.Store) gin
 				return
 			}
 			if index == 0 {
-				rememberHistory(pool, result, system, bridge, turns, nil)
+				rememberHistory(c.Request.Context(), pool, result, system, bridge, turns, nil)
 			}
 			usage = addUsage(usage, result.Accumulator.Usage)
 			if index == 0 {
@@ -427,6 +434,64 @@ func geminiToolNames(contents []GeminiContent) map[string]string {
 	return names
 }
 
+// geminiThoughtText 返回一轮 Gemini 内容中回传的思考原文
+func geminiThoughtText(parts []GeminiPart) string {
+	var thought strings.Builder
+	for _, part := range parts {
+		if part.Thought && strings.TrimSpace(part.Text) != "" {
+			thought.WriteString(part.Text)
+			thought.WriteString("\n")
+		}
+	}
+	return strings.TrimSpace(thought.String())
+}
+
+// geminiPartCallIDs 返回内容部件里的函数调用与结果 ID
+func geminiPartCallIDs(parts []GeminiPart) []string {
+	var ids []string
+	for _, part := range parts {
+		if part.FunctionCall != nil && part.FunctionCall.ID != "" {
+			ids = append(ids, part.FunctionCall.ID)
+		}
+		if part.FunctionResponse != nil && part.FunctionResponse.ID != "" {
+			ids = append(ids, part.FunctionResponse.ID)
+		}
+	}
+	return ids
+}
+
+// geminiCallIDs 返回请求内容里的函数调用与结果 ID，用于工具调用粘性索引
+func geminiCallIDs(contents []GeminiContent) []string {
+	var ids []string
+	for _, content := range contents {
+		ids = append(ids, geminiPartCallIDs(content.Parts)...)
+	}
+	return ids
+}
+
+// geminiContentsHaveFullHistory 判断 contents 是否自带完整历史：首条非系统内容角色是 user 且至少有一条 model 回复。
+// 只有 system+user 或只回传函数结果的续接请求不算完整历史，绑定账号失效时保持原有报错，不做会丢上下文的换号重建
+func geminiContentsHaveFullHistory(contents []GeminiContent) bool {
+	firstUser, hasModel := false, false
+	for _, content := range contents {
+		role := strings.ToLower(strings.TrimSpace(content.Role))
+		if role == "system" {
+			continue
+		}
+		if !firstUser {
+			if role != "user" {
+				return false
+			}
+			firstUser = true
+			continue
+		}
+		if role == "model" || role == "assistant" {
+			hasModel = true
+		}
+	}
+	return firstUser && hasModel
+}
+
 // codeFenceInstruction 让上游把代码与尖括号文本一律放进围栏。
 // 官网后端会把正文中首字母大写的尖括号片段当成组件标签重新序列化
 // （例如 <PatrolTask | null> 变成 <PatrolTask null |>、属性按字典序重排、
@@ -463,18 +528,44 @@ func buildGeminiPrompt(c *gin.Context, client *gemini.Client, request GeminiGene
 		turns = append(turns, transcriptTurn{Role: "system", Text: text})
 		files = append(files, attachments...)
 	}
+	assistantTurns := 0
+	for _, content := range contents {
+		if transcriptRole(content.Role) == "assistant" {
+			assistantTurns++
+		}
+	}
+	assistantIndex := 0
+	thoughtInjected := false
 	for _, content := range contents {
 		text, attachments, err := decodeGeminiParts(c, client, content.Parts, toolNames)
 		if err != nil {
 			return "", nil, err
 		}
-		turns = append(turns, transcriptTurn{Role: transcriptRole(content.Role), Text: text})
+		role := transcriptRole(content.Role)
+		if role == "assistant" {
+			// 换号重建网页会话（continuation 为 false）时把最近几轮历史思考降级拼入助手转录块：
+			// 优先用请求里回传的 thought 部件，其次按同轮函数调用 ID 从思考缓存取回；同号续接完全不变
+			if !continuation && assistantIndex >= assistantTurns-thoughtRebuildTurns {
+				thought := geminiThoughtText(content.Parts)
+				if block := rebuildThoughtsForTurn(thought, geminiPartCallIDs(content.Parts)); block != "" {
+					thoughtInjected = true
+					if text != "" {
+						text = block + "\n" + text
+					} else {
+						text = block
+					}
+				}
+			}
+			assistantIndex++
+		}
+		turns = append(turns, transcriptTurn{Role: role, Text: text})
 		files = append(files, attachments...)
 	}
 	suffix, err := bridge.PromptSuffix()
 	if err != nil {
 		return "", nil, err
 	}
+	suffix = withThoughtEchoGuard(suffix, thoughtInjected)
 	if codeFenceRequested(c) {
 		suffix += "\n\n" + codeFenceInstruction
 	}
@@ -820,8 +911,10 @@ func buildGeminiResponse(result generationResult, bridge ToolBridge, includeThou
 	}
 	calls = assignToolCallIDs(calls, result.ResponseID)
 	parts := make([]gin.H, 0)
+	thoughtIndex := -1
 	if includeThoughts && primary.Thought != "" {
 		parts = append(parts, gin.H{"text": primary.Thought, "thought": true})
+		thoughtIndex = len(parts) - 1
 	}
 	for _, part := range geminiStructuredParts(content, primary) {
 		parts = append(parts, geminiOutputPart(part))
@@ -836,7 +929,12 @@ func buildGeminiResponse(result generationResult, bridge ToolBridge, includeThou
 		parts = append(parts, part)
 	}
 	if len(calls) == 0 && len(parts) > 0 {
-		parts[len(parts)-1]["thoughtSignature"] = thinkingSignature(result.ResponseID, 0)
+		// 与官方一致：无工具调用时签名挂在思考部件上；没有思考部件时才挂在最后一个正文部件上
+		index := len(parts) - 1
+		if thoughtIndex >= 0 {
+			index = thoughtIndex
+		}
+		parts[index]["thoughtSignature"] = thinkingSignature(result.ResponseID, 0)
 	}
 	finish := "STOP"
 	if result.Truncated && len(calls) == 0 {

@@ -80,13 +80,22 @@ func ClaudeMessagesHandler(pool *balancer.AccountPool) gin.HandlerFunc {
 				return
 			}
 		}
+		// 请求体带完整历史时，显式会话在绑定账号冷却或失效后可按完整历史换号重建网页会话；
+		// _session_ 只做账号亲和，网页游标续接键仍由显式会话头/历史键/工具调用索引决定
+		ctx := withToolCallIDs(withFullHistory(c.Request.Context(), claudeMessagesHaveFullHistory(request.Messages)), claudeCallIDs(request.Messages))
+		ctx = withAccountAffinity(ctx, claudeSessionKey(request.Metadata))
+		c.Request = c.Request.WithContext(ctx)
 		sessionKey := conversationKey(request.PreviousResponseID, request.ConversationID, c.GetHeader("X-Conversation-ID"))
 		var system string
 		var turns []historyTurn
 		if sessionKey == "" {
 			system, _ = claude.ParseSystemPrompt(request.System)
 			turns = claudeHistoryTurns(request.Messages)
+			// 完整前缀历史键优先：命中时直接用当前轮次的会话状态；失效或系统指令变化时用工具调用 ID 兜底
 			sessionKey = continuedHistoryKey(system, bridge, turns)
+			if sessionKey == "" {
+				sessionKey = toolSessionKey(claudeCallIDs(request.Messages))
+			}
 		}
 
 		if request.Stream {
@@ -174,7 +183,7 @@ func ClaudeMessagesHandler(pool *balancer.AccountPool) gin.HandlerFunc {
 				_ = processor.EmitErrorType(claudeStreamErrorType(err), streamFailure(c, err))
 				return
 			}
-			rememberHistory(pool, result, system, bridge, turns, projection)
+			rememberHistory(c.Request.Context(), pool, result, system, bridge, turns, projection)
 			content, calls, err := bridge.truncated(result.Truncated).Parse(primary.Text)
 			if err != nil {
 				_ = processor.EmitErrorType(claudeStreamErrorType(err), streamFailure(c, err))
@@ -267,7 +276,7 @@ func ClaudeMessagesHandler(pool *balancer.AccountPool) gin.HandlerFunc {
 			writeClaudeError(c, http.StatusBadGateway, "api_error", err.Error())
 			return
 		}
-		rememberHistory(pool, result, system, bridge, turns, nil)
+		rememberHistory(c.Request.Context(), pool, result, system, bridge, turns, nil)
 		content, calls, err := bridge.truncated(result.Truncated).Parse(primary.Text)
 		if err != nil {
 			writeClaudeError(c, http.StatusBadGateway, "api_error", err.Error())
@@ -406,19 +415,44 @@ func buildClaudePrompt(c *gin.Context, client *gemini.Client, request claude.Cla
 			turns = append(turns, transcriptTurn{Role: "system", Text: system})
 		}
 	}
+	assistantTurns := 0
+	for _, message := range messages {
+		if transcriptRole(message.Role) == "assistant" {
+			assistantTurns++
+		}
+	}
 	toolNames := claudeToolNames(request.Messages)
+	assistantIndex := 0
+	thoughtInjected := false
 	for _, message := range messages {
 		content, attachments, err := decodeMessageContent(c.Request.Context(), message.Content, client, toolNames)
 		if err != nil {
 			return "", nil, err
 		}
-		turns = append(turns, transcriptTurn{Role: transcriptRole(message.Role), Text: content})
+		role := transcriptRole(message.Role)
+		if role == "assistant" {
+			// 换号重建网页会话（continuation 为 false）时把最近几轮的历史思考降级拼入助手转录块，同号续接完全不变
+			if !continuation && assistantIndex >= assistantTurns-thoughtRebuildTurns {
+				thought, callIDs := claudeThoughtAndCallIDs(message.Content)
+				if block := rebuildThoughtsForTurn(thought, callIDs); block != "" {
+					thoughtInjected = true
+					if content != "" {
+						content = block + "\n" + content
+					} else {
+						content = block
+					}
+				}
+			}
+			assistantIndex++
+		}
+		turns = append(turns, transcriptTurn{Role: role, Text: content})
 		files = append(files, attachments...)
 	}
 	suffix, err := bridge.PromptSuffix()
 	if err != nil {
 		return "", nil, err
 	}
+	suffix = withThoughtEchoGuard(suffix, thoughtInjected)
 	if bridge.URLContext && len(request.Messages) > 0 {
 		last := request.Messages[len(request.Messages)-1]
 		if last.Role == "user" {
@@ -477,6 +511,98 @@ func claudeToolNames(messages []claude.Message) map[string]string {
 		labelToolCalls(names, turn)
 	}
 	return names
+}
+
+// claudeThoughtAndCallIDs 取出一轮 Claude 消息里回传的思考原文与工具调用/结果 ID
+func claudeThoughtAndCallIDs(raw json.RawMessage) (string, []string) {
+	blocks, _, err := claude.ParseMessageContent(raw)
+	if err != nil {
+		return "", nil
+	}
+	var thought strings.Builder
+	var ids []string
+	for _, block := range blocks {
+		switch block.Type {
+		case "thinking":
+			if strings.TrimSpace(block.Thinking) != "" {
+				thought.WriteString(block.Thinking)
+				thought.WriteString("\n")
+			}
+		case "tool_use":
+			if block.ID != "" {
+				ids = append(ids, block.ID)
+			}
+		case "tool_result":
+			if block.ToolUseID != "" {
+				ids = append(ids, block.ToolUseID)
+			}
+		}
+	}
+	return strings.TrimSpace(thought.String()), ids
+}
+
+// claudeCallIDs 返回消息历史中全部工具调用与结果 ID，用于工具调用粘性索引
+func claudeCallIDs(messages []claude.Message) []string {
+	var ids []string
+	for _, message := range messages {
+		_, callIDs := claudeThoughtAndCallIDs(message.Content)
+		ids = append(ids, callIDs...)
+	}
+	return ids
+}
+
+// claudeSessionKey 从 metadata.user_id 提取终端会话标识（_session_<uuid>）：只作为账号亲和键，
+// 让同一 Claude Code 终端（含并发的子代理请求）在账号空闲时优先落到同一个 Google 账号，但不参与
+// 网页游标续接，避免同一 _session_ 下互不相干的请求共享或覆盖主对话的网页会话状态；
+// 不含 _session_ 的静态租户 ID 不锁亲和，避免所有请求挤到同一账号
+func claudeSessionKey(metadata json.RawMessage) string {
+	var meta struct {
+		UserID string `json:"user_id"`
+	}
+	if err := json.Unmarshal(metadata, &meta); err != nil {
+		return ""
+	}
+	const marker = "_session_"
+	index := strings.Index(meta.UserID, marker)
+	if index < 0 {
+		return ""
+	}
+	id := meta.UserID[index+len(marker):]
+	end := 0
+	for end < len(id) {
+		ch := id[end]
+		if ch != '-' && (ch < '0' || ch > '9') && (ch < 'a' || ch > 'z') && (ch < 'A' || ch > 'Z') {
+			break
+		}
+		end++
+	}
+	if end == 0 {
+		return ""
+	}
+	return "claude_session_" + id[:end]
+}
+
+// claudeMessagesHaveFullHistory 判断 Claude 消息是否自带完整历史：首条非系统消息是 user 且至少有一轮 assistant。
+// 只有 system+user 或只有工具结果回传的续接请求不算完整历史，绑定账号失效时保持原有报错，不做会丢上下文的换号重建
+func claudeMessagesHaveFullHistory(messages []claude.Message) bool {
+	firstUser, hasAssistant := false, false
+	for _, message := range messages {
+		role := strings.ToLower(strings.TrimSpace(message.Role))
+		if role == "system" {
+			continue
+		}
+		if !firstUser {
+			if role != "user" {
+				return false
+			}
+			firstUser = true
+			continue
+		}
+		if role == "assistant" {
+			hasAssistant = true
+		}
+	}
+	return firstUser && hasAssistant
 }
 
 // claudeToolInput 解码工具调用参数，数字保持原文

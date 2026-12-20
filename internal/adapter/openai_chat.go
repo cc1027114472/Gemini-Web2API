@@ -21,14 +21,16 @@ import (
 
 // ChatMessage 表示 OpenAI Chat 消息
 type ChatMessage struct {
-	Role            string            `json:"role"`
-	Content         json.RawMessage   `json:"content"`
-	Name            string            `json:"name,omitempty"`
-	ToolCallID      string            `json:"tool_call_id,omitempty"`
-	ToolCalls       []OpenAIToolCall  `json:"tool_calls,omitempty"`
-	FunctionCall    *OpenAIFunction   `json:"function_call,omitempty"`
-	Refusal         string            `json:"refusal,omitempty"`
-	TranscriptItems []json.RawMessage `json:"-"`
+	Role         string           `json:"role"`
+	Content      json.RawMessage  `json:"content"`
+	Name         string           `json:"name,omitempty"`
+	ToolCallID   string           `json:"tool_call_id,omitempty"`
+	ToolCalls    []OpenAIToolCall `json:"tool_calls,omitempty"`
+	FunctionCall *OpenAIFunction  `json:"function_call,omitempty"`
+	Refusal      string           `json:"refusal,omitempty"`
+	// ReasoningContent 是客户端回传的历史思考，换号重建网页会话时降级拼入助手转录块
+	ReasoningContent string            `json:"reasoning_content,omitempty"`
+	TranscriptItems  []json.RawMessage `json:"-"`
 }
 
 // OpenAIToolCall 表示 OpenAI 函数调用
@@ -177,11 +179,18 @@ func ChatCompletionHandler(pool *balancer.AccountPool) gin.HandlerFunc {
 			return
 		}
 
+		// 请求体带完整历史时，显式会话在绑定账号冷却或失效后可按完整历史换号重建网页会话
+		ctx := withToolCallIDs(withFullHistory(c.Request.Context(), chatMessagesHaveFullHistory(request.Messages)), chatCallIDs(request.Messages))
+		c.Request = c.Request.WithContext(ctx)
 		sessionKey := conversationKey(request.PreviousResponseID, request.ConversationID, c.GetHeader("X-Conversation-ID"))
 		var turns []historyTurn
 		if sessionKey == "" {
 			turns = chatHistoryTurns(request.Messages)
+			// 完整前缀历史键优先：命中时直接用当前轮次的会话状态；失效或系统指令变化时用工具调用 ID 兜底
 			sessionKey = continuedHistoryKey("", bridge, turns)
+			if sessionKey == "" {
+				sessionKey = toolSessionKey(chatCallIDs(request.Messages))
+			}
 		}
 		policy := previousResponsePolicy(request.PreviousResponseID)
 		responseID := fmt.Sprintf("chatcmpl_%d", time.Now().UnixNano())
@@ -261,7 +270,7 @@ func ChatCompletionHandler(pool *balancer.AccountPool) gin.HandlerFunc {
 					return
 				}
 				if choice == 0 {
-					rememberHistory(pool, result, "", bridge, turns, projection)
+					rememberHistory(c.Request.Context(), pool, result, "", bridge, turns, projection)
 				}
 				if err := writeOpenAIFinish(c.Writer, responseID, created, streamModel, choice, result, bridge); err != nil {
 					return
@@ -296,7 +305,7 @@ func ChatCompletionHandler(pool *balancer.AccountPool) gin.HandlerFunc {
 				return
 			}
 			if choice == 0 {
-				rememberHistory(pool, result, "", bridge, turns, nil)
+				rememberHistory(c.Request.Context(), pool, result, "", bridge, turns, nil)
 				c.Header("X-Conversation-ID", result.ConversationID)
 				c.Header("X-Provider-Model", result.ProviderModel)
 			}
@@ -345,6 +354,45 @@ func recordChoiceUsage(c *gin.Context, n int, usage *gemini.Usage) {
 	}
 }
 
+// chatMessagesHaveFullHistory 判断消息是否自带完整历史：首条非系统/开发者消息是 user 且至少有一轮 assistant。
+// 只有 system+user 或只回传工具结果的续接请求不算完整历史，绑定账号失效时保持原有报错，不做会丢上下文的换号重建
+func chatMessagesHaveFullHistory(messages []ChatMessage) bool {
+	firstUser, hasAssistant := false, false
+	for _, message := range messages {
+		role := strings.ToLower(strings.TrimSpace(message.Role))
+		if role == "system" || role == "developer" {
+			continue
+		}
+		if !firstUser {
+			if role != "user" {
+				return false
+			}
+			firstUser = true
+			continue
+		}
+		if role == "assistant" {
+			hasAssistant = true
+		}
+	}
+	return firstUser && hasAssistant
+}
+
+// chatCallIDs 返回消息历史中全部工具调用与结果 ID，用于工具调用粘性索引
+func chatCallIDs(messages []ChatMessage) []string {
+	var ids []string
+	for _, message := range messages {
+		if message.ToolCallID != "" {
+			ids = append(ids, message.ToolCallID)
+		}
+		for _, call := range message.ToolCalls {
+			if call.ID != "" {
+				ids = append(ids, call.ID)
+			}
+		}
+	}
+	return ids
+}
+
 // chatToolNames 返回调用 ID 到结果标签的映射，连续的调用消息算作同一轮
 func chatToolNames(messages []ChatMessage) map[string]string {
 	names := map[string]string{}
@@ -368,8 +416,16 @@ func buildOpenAIChatPrompt(c *gin.Context, client *gemini.Client, request ChatRe
 	if continuation {
 		messages = continuationMessages(messages)
 	}
+	assistantTurns := 0
+	for _, message := range messages {
+		if transcriptRole(message.Role) == "assistant" {
+			assistantTurns++
+		}
+	}
 	turns := make([]transcriptTurn, 0, len(messages))
 	turnFiles := make([][]gemini.FileData, 0, len(messages))
+	assistantIndex := 0
+	thoughtInjected := false
 	for _, message := range messages {
 		content, attachments, err := decodeMessageContent(c.Request.Context(), message.Content, client, nil)
 		if err != nil {
@@ -381,6 +437,26 @@ func buildOpenAIChatPrompt(c *gin.Context, client *gemini.Client, request ChatRe
 		if role == "tool" {
 			writeResultBlock(&builder, cmp.Or(toolNames[message.ToolCallID], message.Name, message.ToolCallID), content)
 		} else {
+			// 换号重建网页会话（continuation 为 false）时把最近几轮历史思考降级拼入助手转录块：
+			// 优先用客户端回传的 reasoning_content，其次按同轮工具调用 ID 从思考缓存取回
+			if role == "assistant" {
+				if !continuation && assistantIndex >= assistantTurns-thoughtRebuildTurns {
+					thought := message.ReasoningContent
+					if strings.TrimSpace(thought) == "" {
+						for _, call := range message.ToolCalls {
+							if thought = thoughtByCallID(call.ID); thought != "" {
+								break
+							}
+						}
+					}
+					if block := rebuildThoughtBlock(thought); block != "" {
+						thoughtInjected = true
+						builder.WriteString(block)
+						builder.WriteString("\n")
+					}
+				}
+				assistantIndex++
+			}
 			builder.WriteString(speakerText(message.Name, cmp.Or(content, message.Refusal)))
 		}
 		for _, item := range message.TranscriptItems {
@@ -398,6 +474,7 @@ func buildOpenAIChatPrompt(c *gin.Context, client *gemini.Client, request ChatRe
 	if err != nil {
 		return "", nil, err
 	}
+	suffix = withThoughtEchoGuard(suffix, thoughtInjected)
 	if request.TruncateTo > 0 {
 		turns, turnFiles = truncateTurns(turns, turnFiles, suffix, request.TruncateTo)
 	}

@@ -343,7 +343,54 @@ func runGeneration(
 			trace.SetToolCalls(len(calls))
 		}
 	}
+	// 登记本轮思考，供客户端剥离思考或换号重建网页会话时按同轮工具调用 ID 取回
+	rememberThought(result)
 	return result, accountID, nil
+}
+
+// fullHistoryKey 标记请求体是否带有完整历史
+type fullHistoryKey struct{}
+
+// withFullHistory 标记请求体带有完整历史：显式会话的绑定账号冷却或失效时允许按完整历史重建网页会话
+func withFullHistory(ctx context.Context, ok bool) context.Context {
+	if !ok {
+		return ctx
+	}
+	return context.WithValue(ctx, fullHistoryKey{}, true)
+}
+
+func requestHasFullHistory(ctx context.Context) bool {
+	value, _ := ctx.Value(fullHistoryKey{}).(bool)
+	return value
+}
+
+// sessionRebuildKey 标记本轮允许换号重建网页会话
+type sessionRebuildKey struct{}
+
+func withSessionRebuild(ctx context.Context, allowed bool) context.Context {
+	return context.WithValue(ctx, sessionRebuildKey{}, allowed)
+}
+
+func sessionRebuildAllowed(ctx context.Context) bool {
+	value, _ := ctx.Value(sessionRebuildKey{}).(bool)
+	return value
+}
+
+// accountAffinityKey 携带只用于账号亲和（优先同一账号）而不决定网页游标续接的会话标识
+type accountAffinityKey struct{}
+
+// withAccountAffinity 记录账号亲和键：同一终端会话（含并发的子请求）在账号空闲时优先落到同一账号，
+// 但不会共享或覆盖彼此的网页会话游标；绑定账号不可用或繁忙时退化为普通选号
+func withAccountAffinity(ctx context.Context, key string) context.Context {
+	if key == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, accountAffinityKey{}, key)
+}
+
+func requestAccountAffinity(ctx context.Context) string {
+	value, _ := ctx.Value(accountAffinityKey{}).(string)
+	return value
 }
 
 // cancelledError 在管理端取消请求时把失败换成 499 取消错误，其余错误原样返回
@@ -383,7 +430,10 @@ func runGenerationAttempts(
 	if err := modelKnown(ctx, pool, modelName); err != nil {
 		return generationResult{}, "", err
 	}
-	rebuildable := policy == sessionRebuild || isHistoryKey(sessionKey)
+	// 显式会话（conversation_id、previous_response_id 等）在请求体带完整历史时也允许换号重建：
+	// 绑定账号冷却或失效后不再直接报 503/409，而用「完整历史 + 降级思考」在新账号新建网页会话并改绑会话键
+	rebuildable := policy == sessionRebuild || isHistoryKey(sessionKey) || (sessionKey != "" && requestHasFullHistory(ctx))
+	ctx = withSessionRebuild(ctx, rebuildable)
 	if isHistoryKey(sessionKey) && !pool.SessionIdle(sessionKey, requestedModel) {
 		sessionKey = ""
 	}
@@ -425,6 +475,9 @@ func runGenerationAttempts(
 	usedRequestAttempts := 0
 	// switches 是非额度失败后已换账号的次数，quotaSwitchCount 是额度失败后已换账号的次数，pinned 是非额度换号次数用尽后同号重新生成的账号
 	switches, quotaSwitchCount, pinned := 0, 0, ""
+	// affinityKey 只决定新会话优先选哪个账号，不参与网页会话游标续接；affinityBlocked 表示本次请求已放弃亲和
+	affinityKey := requestAccountAffinity(ctx)
+	affinityBlocked := false
 	nonQuotaSwitchExhausted := func() bool {
 		limit := accountSwitches.Load()
 		return limit >= 0 && switches >= int(limit)
@@ -469,6 +522,10 @@ func runGenerationAttempts(
 		selectionKey := sessionKey
 		if newSession {
 			selectionKey = ""
+			// 新建网页会话（无游标绑定或绑定已丢弃）时，若亲和账号空闲则优先落在同一账号上
+			if affinityKey != "" && !affinityBlocked && pool.SessionIdle(affinityKey, requestedModel) {
+				selectionKey = affinityKey
+			}
 		}
 		trace.SetStage("等待账号")
 		excluded := excludedAccountIDs
@@ -492,9 +549,22 @@ func runGenerationAttempts(
 		attemptRegenerating := regenerating
 		regenerating = false
 		if client == nil {
+			if affinityKey != "" && selectionKey == affinityKey && accountID != "" {
+				// 亲和账号刚不可调度：本次请求改走普通选号，不消耗换号次数，也不移动亲和绑定
+				affinityBlocked = true
+				continue
+			}
 			if sessionKey != "" && !newSession && accountID != "" {
 				if rebuildable {
-					sessionKey, newSession, requestAttempts = "", true, accountAttempts(availableAccounts)
+					if isHistoryKey(sessionKey) {
+						sessionKey, newSession, requestAttempts = "", true, accountAttempts(availableAccounts)
+					} else {
+						// 显式会话键保留：丢弃原账号的绑定与会话状态，本轮在新账号按完整历史重建，成功后改绑到新账号
+						pool.ClearSession(sessionKey)
+						conversations.drop(sessionKey)
+						newSession = true
+						requestAttempts = accountAttempts(availableAccounts)
+					}
 					continue
 				}
 				return generationResult{}, accountID, &gemini.ProtocolError{HTTPStatus: 503, Message: fmt.Sprintf("The Gemini Web account that holds this conversation is unavailable (%s) and the conversation has no saved history to continue on another account", pool.PublicAccountReason(ctx, accountID, requestedModel))}
@@ -536,6 +606,9 @@ func runGenerationAttempts(
 		accountID = winnerID
 		if err == nil {
 			result.Model = cmp.Or(result.Model, requestedModel)
+			if affinityKey != "" && (!newSession || selectionKey == affinityKey || !pool.SessionBound(affinityKey)) {
+				pool.BindSession(affinityKey, accountID)
+			}
 			if projection != nil {
 				projection.keepSentText(result.Accumulator.candidate(0))
 			}
@@ -559,7 +632,15 @@ func runGenerationAttempts(
 		if errors.Is(err, gemini.ErrConversationLost) && rebuildable && !newSession && !visibleOutput() {
 			trace.AttemptFailed(accountID, upstreamStatus(err), err)
 			retryPending = true
-			sessionKey, newSession, requestAttempts = "", true, accountAttempts(availableAccounts)
+			if isHistoryKey(sessionKey) {
+				sessionKey, newSession, requestAttempts = "", true, accountAttempts(availableAccounts)
+			} else {
+				// 显式会话键保留：网页会话丢失后按完整历史重建并改绑到新账号
+				pool.ClearSession(sessionKey)
+				conversations.drop(sessionKey)
+				newSession = true
+				requestAttempts = accountAttempts(availableAccounts)
+			}
 			continue
 		}
 		if errors.Is(err, gemini.ErrGuestAttachments) && !pool.RetryAfter(ctx, requestedModel).IsZero() && (sessionKey == "" || newSession || rebuildable) {
@@ -569,7 +650,15 @@ func runGenerationAttempts(
 			if !retrying {
 				return generationResult{}, accountID, noAccountError(ctx, pool, requestedModel)
 			}
-			sessionKey, newSession, requestAttempts = "", true, accountAttempts(availableAccounts)
+			if sessionKey != "" && !newSession && !isHistoryKey(sessionKey) {
+				// 显式会话键保留：换号重建并改绑，避免显式会话键指向旧账号
+				pool.ClearSession(sessionKey)
+				conversations.drop(sessionKey)
+				newSession = true
+				requestAttempts = accountAttempts(availableAccounts)
+			} else {
+				sessionKey, newSession, requestAttempts = "", true, accountAttempts(availableAccounts)
+			}
 			continue
 		}
 		if rebuildable && sessionKey != "" && !newSession && (isAccountContextError(err) || errors.Is(err, gemini.ErrGuestAttachments) || retryableAccountError(err) && !visibleOutput()) {
@@ -594,7 +683,15 @@ func runGenerationAttempts(
 				regenerated++
 				regenerating = true
 			}
-			sessionKey, newSession, requestAttempts = "", true, accountAttempts(availableAccounts)
+			if isHistoryKey(sessionKey) {
+				sessionKey, newSession, requestAttempts = "", true, accountAttempts(availableAccounts)
+			} else {
+				// 显式会话键保留：原账号不可用后按完整历史重建并改绑到新账号
+				pool.ClearSession(sessionKey)
+				conversations.drop(sessionKey)
+				newSession = true
+				requestAttempts = accountAttempts(availableAccounts)
+			}
 			continue
 		}
 		if isAccountContextError(err) {
@@ -750,11 +847,14 @@ func runGenerationWithClient(
 		var boundAccountID string
 		var ok bool
 		conversation, boundAccountID, contextTokens, ok = conversations.get(sessionKey)
+		rebuild := sessionRebuildAllowed(ctx)
 		if !ok {
-			if !allowNewSession {
+			if !allowNewSession && !rebuild {
 				pool.ClearSession(sessionKey)
 				return generationResult{}, &gemini.ProtocolError{HTTPStatus: 400, Message: fmt.Sprintf("未知会话标识 %q", sessionKey)}
 			}
+			// 显式会话在请求带完整历史时允许在本轮新建网页会话，成功后重新登记并改绑会话键
+			allowNewSession = true
 			conversation = gemini.NewConversationState()
 			boundAccountID = accountID
 		} else {
@@ -764,7 +864,19 @@ func runGenerationWithClient(
 			branch = !conversations.isLatest(snapshot)
 		}
 		if boundAccountID != accountID {
-			return generationResult{}, &gemini.ProtocolError{HTTPStatus: 409, Message: "会话绑定账号已变化，请开始新会话"}
+			if !rebuild {
+				return generationResult{}, &gemini.ProtocolError{HTTPStatus: 409, Message: "会话绑定账号已变化，请开始新会话"}
+			}
+			// 换号降级：丢弃原账号的会话状态与绑定，本轮按完整历史（含降级思考）在新账号新建网页会话，成功后改绑到新账号
+			pool.ClearSession(sessionKey)
+			conversations.drop(sessionKey)
+			allowNewSession = true
+			conversation = gemini.NewConversationState()
+			boundAccountID = accountID
+			continuation = false
+			existingCID = ""
+			branch = false
+			contextTokens = 0
 		}
 	}
 	defer conversations.hold(existingCID)()
@@ -810,6 +922,10 @@ func runGenerationWithClient(
 	}
 	firstEventSeen := false
 	firstEventTokens := 0
+	// 只在本轮提示词确实注入了历史思考块（带在不复述约束里）时，扣住/剥离正文开头可能被模型模仿回显的思考块；
+	// 普通新会话不改变用户的原始输出
+	filterThoughtEcho := !continuation && strings.Contains(prompt, thoughtEchoGuard)
+	var echoFilter thoughtEchoFilter
 	handle := func(event gemini.Event) error {
 		if cutter != nil && cutter.matched != "" || limit != nil && limit.hit {
 			return nil
@@ -829,6 +945,12 @@ func runGenerationWithClient(
 		}
 		if err := accumulator.Apply(event); err != nil {
 			return err
+		}
+		if filterThoughtEcho && event.Kind == gemini.EventText && event.Candidate == 0 {
+			var ok bool
+			if event, ok = echoFilter.apply(accumulator.candidate(0), event); !ok {
+				return nil
+			}
 		}
 		if isContent && !firstEventSeen {
 			firstEventSeen = true
@@ -901,6 +1023,9 @@ func runGenerationWithClient(
 			snapshot.ModelMode = model.Mode
 		}
 		conversations.markTemporaryChat(snapshot, accountID, model.Variant, deleteLevel)
+	}
+	if filterThoughtEcho {
+		echoFilter.finish(accumulator.candidate(0))
 	}
 	if (cutter != nil && cutter.matched != "" || limit != nil && limit.hit) && errors.Is(err, context.Canceled) && ctx.Err() == nil {
 		err = nil
@@ -993,6 +1118,15 @@ func runGenerationWithClient(
 			pool.BindSession(snapshot.CID, accountID)
 			if remember {
 				pool.BindSession(sessionKey, accountID)
+			}
+			// 显式会话键的调用 ID 粘性索引：下一轮带回调用 ID 时即使系统指令或工具定义变化也能定位到原会话
+			if sessionKey != "" && !isHistoryKey(sessionKey) {
+				if len(bridge.Definitions) > 0 {
+					if _, calls, parseErr := bridge.truncated(limit != nil && limit.hit).Parse(accumulator.Primary().Text); parseErr == nil && len(calls) > 0 {
+						rememberToolSessions(assignToolCallIDs(calls, responseID), []string{sessionKey})
+					}
+				}
+				rememberRequestToolSessions(ctx, []string{sessionKey})
 			}
 		}
 		accumulator.Session = snapshot

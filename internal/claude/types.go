@@ -22,6 +22,8 @@ type ClaudeRequest struct {
 	OutputFormat       *OutputFormat   `json:"output_format,omitempty"`
 	ConversationID     string          `json:"conversation_id,omitempty"`
 	PreviousResponseID string          `json:"previous_response_id,omitempty"`
+	// Metadata 携带客户端会话信息，user_id 中的 _session_<id> 作为会话级粘性键
+	Metadata json.RawMessage `json:"metadata,omitempty"`
 	// ContextManagement 为本服务在本地执行的上下文编辑策略
 	ContextManagement *ContextManagement `json:"context_management,omitempty"`
 }

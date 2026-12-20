@@ -128,6 +128,17 @@ func (r *conversationRegistry) put(state *gemini.ConversationState, accountID st
 	store.SaveSessions(sessions)
 }
 
+// drop 丢弃会话键对应的内存状态，用于显式会话在绑定账号不可用或变化后按完整历史重建网页会话；
+// 持久化账本里的旧记录会被新会话覆盖，重启后即便恢复旧记录也会再次触发重建并改绑
+func (r *conversationRegistry) drop(key string) {
+	if key == "" {
+		return
+	}
+	r.mu.Lock()
+	delete(r.states, key)
+	r.mu.Unlock()
+}
+
 // markTemporary 登记一个结束生成后需要从网页历史删除的会话
 func (r *conversationRegistry) markTemporary(snapshot gemini.ConversationSnapshot, accountID string) {
 	r.markTemporaryChat(snapshot, accountID, "", 0)

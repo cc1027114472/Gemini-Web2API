@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -40,12 +41,20 @@ func historyKeys(system string, bridge ToolBridge, turns []historyTurn, replies 
 	if bridge.disallowsHostedTools() {
 		tools = nil
 	}
+	var stableTurns []historyTurn
+	if turns != nil {
+		stableTurns = make([]historyTurn, len(turns))
+		for index, turn := range turns {
+			turn.Text = sanitizeHistoryText(turn.Text)
+			stableTurns[index] = turn
+		}
+	}
 	data, _ := json.Marshal(struct {
 		System string           `json:"s"`
 		Tools  []ToolDefinition `json:"d,omitempty"`
 		Schema json.RawMessage  `json:"j,omitempty"`
 		Turns  []historyTurn    `json:"m"`
-	}{strings.TrimSpace(system), tools, canonicalJSON(bridge.JSONSchema), turns})
+	}{strings.TrimSpace(sanitizeHistoryText(system)), tools, canonicalJSON(bridge.JSONSchema), stableTurns})
 	prefix := data[:len(data)-len("]}")]
 	keys := make([]string, 0, len(replies))
 	for _, reply := range replies {
@@ -81,7 +90,7 @@ func continuedHistoryKey(system string, bridge ToolBridge, turns []historyTurn) 
 }
 
 // rememberHistory 把请求历史加上本轮回答后的会话键登记到本轮网页会话，供不带会话标识的客户端下一轮续接；回答按客户端可能回传的几种渲染各登记一次，projection 为流式请求的输出投影，非流式为 nil，turns 为空表示请求带有会话标识，续接官网会话开关关闭时不登记
-func rememberHistory(pool *balancer.AccountPool, result generationResult, system string, bridge ToolBridge, turns []historyTurn, projection *streamProjection) {
+func rememberHistory(ctx context.Context, pool *balancer.AccountPool, result generationResult, system string, bridge ToolBridge, turns []historyTurn, projection *streamProjection) {
 	if len(turns) == 0 || !continueSession.Load() {
 		return
 	}
@@ -122,6 +131,10 @@ func rememberHistory(pool *balancer.AccountPool, result generationResult, system
 	for _, key := range keys {
 		pool.BindSession(key, accountID)
 	}
+	// 工具调用 ID 粘性索引：下一轮带回调用 ID 时即使系统指令/工具定义变了也能定位到这些会话键
+	rememberToolSessions(assignToolCallIDs(calls, result.ResponseID), keys)
+	// 请求历史里的旧调用 ID 也刷新指向本轮新键：换号重建后旧 ID 不会再拉回旧账号的旧快照
+	rememberRequestToolSessions(ctx, keys)
 }
 
 // structuredHistoryTexts 返回带媒体或代码的回答的回传形态对应的历史文本：Gemini 结构化内容段（inlineData、代码执行）、Responses image_generation_call，以及流式在媒体或代码到达前已发出正文时客户端收到的 Markdown 正文与 Gemini 内容段（已发出的正文接上尾帧）
