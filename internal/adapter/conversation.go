@@ -3,6 +3,7 @@ package adapter
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,7 +26,9 @@ type conversationRegistry struct {
 	temporary map[string]temporaryChat
 	// active 记录正在处理中的 CID 引用计数，定时清理跳过进行中的会话
 	active map[string]int
-	mu     sync.Mutex
+	// lastRequests 记录同一 CID 最近一次请求结束时间，用于给连续续接请求加入轻量随机间隔
+	lastRequests map[string]time.Time
+	mu           sync.Mutex
 }
 
 // temporaryChat 是待删除的网页会话所属账号、模型信息与最近一次生成结束的时间
@@ -51,11 +54,12 @@ type conversationLock struct {
 }
 
 var conversations = conversationRegistry{
-	states:    make(map[string]conversationEntry),
-	locks:     make(map[string]*conversationLock),
-	ttl:       30 * time.Minute,
-	temporary: make(map[string]temporaryChat),
-	active:    make(map[string]int),
+	states:       make(map[string]conversationEntry),
+	locks:        make(map[string]*conversationLock),
+	ttl:          30 * time.Minute,
+	temporary:    make(map[string]temporaryChat),
+	active:       make(map[string]int),
+	lastRequests: make(map[string]time.Time),
 }
 
 // continueSession 是设置页的续接官网会话开关，关闭时每个请求新建网页会话
@@ -168,6 +172,56 @@ func (r *conversationRegistry) markTemporaryChat(snapshot gemini.ConversationSna
 		variant:   variant,
 		level:     level,
 		touched:   time.Now(),
+	}
+}
+
+// retainTemporary 把已被多轮续接的临时会话转为正式会话：不再从网页历史删除，并按普通会话持久化
+func (r *conversationRegistry) retainTemporary(cid string) {
+	if cid == "" {
+		return
+	}
+	r.mu.Lock()
+	delete(r.temporary, cid)
+	r.mu.Unlock()
+}
+
+// markRequest 记录同一 CID 最近一次请求结束时间
+func (r *conversationRegistry) markRequest(cid string) {
+	if cid == "" {
+		return
+	}
+	r.mu.Lock()
+	if r.lastRequests == nil {
+		r.lastRequests = make(map[string]time.Time)
+	}
+	r.lastRequests[cid] = time.Now()
+	r.mu.Unlock()
+}
+
+// waitJitter 在同 CID 连续续接请求间隔不足 300–1200ms 内的随机值时短暂等待，模拟正常对话节奏
+func (r *conversationRegistry) waitJitter(ctx context.Context, cid string) error {
+	if !stickyJitterEnabled() || cid == "" {
+		return nil
+	}
+	r.mu.Lock()
+	last := r.lastRequests[cid]
+	r.mu.Unlock()
+	if last.IsZero() {
+		return nil
+	}
+	window := int64(stickyJitterMax - stickyJitterMin)
+	target := stickyJitterMin + time.Duration(rand.Int64N(window+1))
+	wait := target - time.Since(last)
+	if wait <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
 	}
 }
 
@@ -384,6 +438,11 @@ func (r *conversationRegistry) cleanupLocked(now time.Time) {
 	for key, entry := range r.states {
 		if now.After(entry.expiresAt) {
 			delete(r.states, key)
+		}
+	}
+	for cid, at := range r.lastRequests {
+		if now.Sub(at) > time.Hour {
+			delete(r.lastRequests, cid)
 		}
 	}
 	r.lastGC = now

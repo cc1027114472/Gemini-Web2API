@@ -180,18 +180,21 @@ func ChatCompletionHandler(pool *balancer.AccountPool) gin.HandlerFunc {
 		}
 
 		// 请求体带完整历史时，显式会话在绑定账号冷却或失效后可按完整历史换号重建网页会话
-		ctx := withToolCallIDs(withFullHistory(c.Request.Context(), chatMessagesHaveFullHistory(request.Messages)), chatCallIDs(request.Messages))
-		c.Request = c.Request.WithContext(ctx)
+		callIDs := chatCallIDs(request.Messages)
+		ctx := withToolCallIDs(withFullHistory(c.Request.Context(), chatMessagesHaveFullHistory(request.Messages)), callIDs)
 		sessionKey := conversationKey(request.PreviousResponseID, request.ConversationID, c.GetHeader("X-Conversation-ID"))
 		var turns []historyTurn
 		if sessionKey == "" {
 			turns = chatHistoryTurns(request.Messages)
-			// 完整前缀历史键优先：命中时直接用当前轮次的会话状态；失效或系统指令变化时用工具调用 ID 兜底
+			// 完整前缀历史键优先；失效或系统指令变化时以工具调用 ID 或尾部指纹锁定原账号并在原账号重建
 			sessionKey = continuedHistoryKey("", bridge, turns)
 			if sessionKey == "" {
-				sessionKey = toolSessionKey(chatCallIDs(request.Messages))
+				ctx = withLockedAccount(ctx, pool, toolSessionKey(callIDs), requestTailKey(turns))
 			}
 		}
+		explicitThinking := request.ReasoningEffort != "" || len(request.Reasoning) > 0 || request.IncludeReasoning != nil || request.ExtraBody.Google.ThinkingConfig != nil
+		ctx = withStickySession(ctx, autoStickySession(sessionKey, requestHasFullHistory(ctx), len(bridge.Definitions) > 0, explicitThinking))
+		c.Request = c.Request.WithContext(ctx)
 		policy := previousResponsePolicy(request.PreviousResponseID)
 		responseID := fmt.Sprintf("chatcmpl_%d", time.Now().UnixNano())
 		created := time.Now().Unix()
@@ -416,16 +419,8 @@ func buildOpenAIChatPrompt(c *gin.Context, client *gemini.Client, request ChatRe
 	if continuation {
 		messages = continuationMessages(messages)
 	}
-	assistantTurns := 0
-	for _, message := range messages {
-		if transcriptRole(message.Role) == "assistant" {
-			assistantTurns++
-		}
-	}
 	turns := make([]transcriptTurn, 0, len(messages))
 	turnFiles := make([][]gemini.FileData, 0, len(messages))
-	assistantIndex := 0
-	thoughtInjected := false
 	for _, message := range messages {
 		content, attachments, err := decodeMessageContent(c.Request.Context(), message.Content, client, nil)
 		if err != nil {
@@ -437,26 +432,6 @@ func buildOpenAIChatPrompt(c *gin.Context, client *gemini.Client, request ChatRe
 		if role == "tool" {
 			writeResultBlock(&builder, cmp.Or(toolNames[message.ToolCallID], message.Name, message.ToolCallID), content)
 		} else {
-			// 换号重建网页会话（continuation 为 false）时把最近几轮历史思考降级拼入助手转录块：
-			// 优先用客户端回传的 reasoning_content，其次按同轮工具调用 ID 从思考缓存取回
-			if role == "assistant" {
-				if !continuation && assistantIndex >= assistantTurns-thoughtRebuildTurns {
-					thought := message.ReasoningContent
-					if strings.TrimSpace(thought) == "" {
-						for _, call := range message.ToolCalls {
-							if thought = thoughtByCallID(call.ID); thought != "" {
-								break
-							}
-						}
-					}
-					if block := rebuildThoughtBlock(thought); block != "" {
-						thoughtInjected = true
-						builder.WriteString(block)
-						builder.WriteString("\n")
-					}
-				}
-				assistantIndex++
-			}
 			builder.WriteString(speakerText(message.Name, cmp.Or(content, message.Refusal)))
 		}
 		for _, item := range message.TranscriptItems {
@@ -474,9 +449,14 @@ func buildOpenAIChatPrompt(c *gin.Context, client *gemini.Client, request ChatRe
 	if err != nil {
 		return "", nil, err
 	}
-	suffix = withThoughtEchoGuard(suffix, thoughtInjected)
-	if request.TruncateTo > 0 {
-		turns, turnFiles = truncateTurns(turns, turnFiles, suffix, request.TruncateTo)
+	limit := request.TruncateTo
+	if !continuation && requestHasFullHistory(c.Request.Context()) {
+		if budget := rebuildTokenBudget(); budget > 0 && (limit == 0 || budget < limit) {
+			limit = budget
+		}
+	}
+	if limit > 0 {
+		turns, turnFiles = truncateTurns(turns, turnFiles, suffix, limit)
 	}
 	prompt, files := transcriptPrompt(turns, suffix, slices.Concat(turnFiles...))
 	return prompt, files, nil

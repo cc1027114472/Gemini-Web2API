@@ -473,9 +473,15 @@ func (p *AccountPool) AcquireForModel(ctx context.Context, sessionKey string, mo
 			var client *gemini.Client
 			client, accountID = p.NextForModelExcluding(sessionKey, modelID, excludedAccountIDs)
 			if client == nil {
-				return nil, accountID, nil, nil
-			}
-			if release, ok := client.TryAcquireRequest(); ok {
+				// 绑定账号暂时不可调度（繁忙、冷却或刚恢复）时等待账号变化；调用方为粘性会话设置了等待超时
+				if sessionKey == "" || accountID == "" {
+					return nil, accountID, nil, nil
+				}
+				if _, excluded := excludedAccountIDs[accountID]; excluded {
+					return nil, accountID, nil, nil
+				}
+				// 绑定账号仍存在但不可调度：落到下方等待循环，由唤醒或超时决定后续
+			} else if release, ok := client.TryAcquireRequest(); ok {
 				return client, accountID, release, nil
 			}
 		}
@@ -912,6 +918,34 @@ func (p *AccountPool) ClearSession(sessionKey string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	delete(p.sessions, sessionKey)
+}
+
+// SessionRetryAfter 返回会话绑定账号当前是否不可调度、预计还需等待多久以及绑定账号 ID；
+// 绑定账号可调度（含正忙）时 blocked 为 false；账号永久不可用或绑定失效时 wait 为 0
+func (p *AccountPool) SessionRetryAfter(sessionKey string, modelID string) (time.Duration, string, bool) {
+	if sessionKey == "" {
+		return 0, "", false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := time.Now()
+	p.cleanupSessions(now)
+	binding, ok := p.sessions[sessionKey]
+	if !ok || !now.Before(binding.ExpiresAt) {
+		return 0, "", false
+	}
+	entry := p.entry(binding.AccountID)
+	if entry == nil || entry.Client == nil {
+		return 0, binding.AccountID, true
+	}
+	if p.schedulable(entry, now, modelID) {
+		return 0, binding.AccountID, false
+	}
+	until := p.blockedUntil(entry, now, modelID)
+	if until.IsZero() {
+		return 0, binding.AccountID, true
+	}
+	return until.Sub(now), binding.AccountID, true
 }
 
 // SessionBound 报告会话键当前是否存在未过期的账号绑定

@@ -24,7 +24,8 @@ const PredefinedGemsSelector = "predefined-gems"
 var Defaults = map[string]string{
 	"LISTEN_ADDR": "127.0.0.1:8007", "OPEN_UI": "", "GEMINI_AUTH_STATES": "auth", "PROXY_API_KEY": "", "PROXY": "",
 	"ACCOUNT_COOLDOWN": "2m", "SESSION_TTL": "30m", "INIT_TIMEOUT": "20s", "MODEL_MAPPING": "", "HIDDEN_MODELS": "gemini-canvas,gemini-guided-learning," + PredefinedGemsSelector,
-	"GEMINI_SAVE_HISTORY": "false", "GEMINI_CONTINUE_SESSION": "false",
+	"GEMINI_SAVE_HISTORY": "false", "GEMINI_CONTINUE_SESSION": "true",
+	"STICKY_WAIT_TIMEOUT": "20s", "STICKY_JITTER": "true", "REBUILD_MAX_TOKENS": "60000",
 	"LOG_LEVEL": "info", "LOG_FORMAT": "text", "REQUEST_BODY_LOG": "false", "LOG_FILE": "true", "LOG_MAX_TOTAL_MB": "500",
 	"PER_ACCOUNT_CONCURRENCY": "1", "ROUTING_STRATEGY": "round-robin", "ADMIN_AUTH_ENABLED": "false", "ADMIN_USERNAME": "admin",
 	"ADMIN_PASSWORD": "", "API_KEY_ACCOUNTS": "", "FIRST_EVENT_HEDGE": "off", "FIRST_EVENT_HEDGE_MODELS": "gemini-4-carbon", "FIRST_EVENT_TIMEOUT": "off",
@@ -55,8 +56,14 @@ type Config struct {
 	// HiddenModels 是在公开 API 中关闭的模型 ID 或 predefined-gems 列表
 	HiddenModels []string
 	SaveHistory  bool
-	// ContinueSession 为真时后续请求续接已登记的网页会话，为假时每个请求新建网页会话
+	// ContinueSession 为真时自动续接已登记的网页会话：单轮 API 请求无状态分发，编程/多轮会话锁定账号并续接；为假时每个请求新建网页会话
 	ContinueSession bool
+	// StickyWaitTimeout 是锁定账号繁忙或短冷却时的最长等待时间，超时后换号重建
+	StickyWaitTimeout time.Duration
+	// StickyJitter 为真时同会话续接请求之间加入轻量随机间隔
+	StickyJitter bool
+	// RebuildMaxTokens 是换号重建时单次提示词的安全 token 预算，0 表示不裁剪
+	RebuildMaxTokens int
 	// NonstreamKeepalive 为真时非流式请求等待结果期间每 10 秒写出一个换行
 	NonstreamKeepalive bool
 	// FakeStream 为真时流式请求收齐完整结果后再按流式输出
@@ -161,15 +168,15 @@ func Load() Config {
 	for key, target := range map[string]*bool{
 		"GEMINI_SAVE_HISTORY": &cfg.SaveHistory, "GEMINI_CONTINUE_SESSION": &cfg.ContinueSession, "REQUEST_BODY_LOG": &cfg.RequestBodyLog,
 		"ADMIN_AUTH_ENABLED": &cfg.AdminAuthEnabled, "LOG_FILE": &cfg.LogFile, "REQUIRE_ACCOUNT_PROXY": &cfg.RequireProxy,
-		"NONSTREAM_KEEPALIVE": &cfg.NonstreamKeepalive, "FAKE_STREAM": &cfg.FakeStream,
+		"NONSTREAM_KEEPALIVE": &cfg.NonstreamKeepalive, "FAKE_STREAM": &cfg.FakeStream, "STICKY_JITTER": &cfg.StickyJitter,
 	} {
 		*target, _ = strconv.ParseBool(value(key))
 	}
-	for key, target := range map[string]*int{"LOG_MAX_TOTAL_MB": &cfg.LogMaxTotalMB, "PER_ACCOUNT_CONCURRENCY": &cfg.PerAccountConcurrency} {
+	for key, target := range map[string]*int{"LOG_MAX_TOTAL_MB": &cfg.LogMaxTotalMB, "PER_ACCOUNT_CONCURRENCY": &cfg.PerAccountConcurrency, "REBUILD_MAX_TOKENS": &cfg.RebuildMaxTokens} {
 		*target, _ = strconv.Atoi(value(key))
 	}
 	for key, target := range map[string]*time.Duration{
-		"ACCOUNT_COOLDOWN": &cfg.AccountCooldown, "SESSION_TTL": &cfg.SessionTTL, "INIT_TIMEOUT": &cfg.InitTimeout,
+		"ACCOUNT_COOLDOWN": &cfg.AccountCooldown, "SESSION_TTL": &cfg.SessionTTL, "INIT_TIMEOUT": &cfg.InitTimeout, "STICKY_WAIT_TIMEOUT": &cfg.StickyWaitTimeout,
 	} {
 		*target, _ = time.ParseDuration(value(key))
 	}
@@ -313,7 +320,7 @@ func Validate(key string, value string) (string, error) {
 			}
 			return strconv.FormatBool(parsed), nil
 		}
-	case "GEMINI_SAVE_HISTORY", "GEMINI_CONTINUE_SESSION", "REQUEST_BODY_LOG", "ADMIN_AUTH_ENABLED", "LOG_FILE", "NONSTREAM_KEEPALIVE", "FAKE_STREAM", "REQUIRE_ACCOUNT_PROXY":
+	case "GEMINI_SAVE_HISTORY", "GEMINI_CONTINUE_SESSION", "REQUEST_BODY_LOG", "ADMIN_AUTH_ENABLED", "LOG_FILE", "NONSTREAM_KEEPALIVE", "FAKE_STREAM", "REQUIRE_ACCOUNT_PROXY", "STICKY_JITTER":
 		if _, err := strconv.ParseBool(value); err != nil {
 			return "", errors.New("必须是 true 或 false")
 		}
@@ -325,7 +332,11 @@ func Validate(key string, value string) (string, error) {
 		if key == "LOG_MAX_TOTAL_MB" && number < MinLogTotalMB {
 			return "", fmt.Errorf("不能小于 %d", MinLogTotalMB)
 		}
-	case "ACCOUNT_COOLDOWN", "SESSION_TTL", "INIT_TIMEOUT":
+	case "REBUILD_MAX_TOKENS":
+		if number, err := strconv.Atoi(value); err != nil || number < 0 {
+			return "", errors.New("必须是非负整数")
+		}
+	case "ACCOUNT_COOLDOWN", "SESSION_TTL", "INIT_TIMEOUT", "STICKY_WAIT_TIMEOUT":
 		if duration, err := time.ParseDuration(value); err != nil || duration <= 0 {
 			return "", errors.New("必须是正数时长，例如 30s 或 2m")
 		}

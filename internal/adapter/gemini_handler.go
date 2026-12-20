@@ -181,20 +181,23 @@ func GeminiRouterHandler(pool *balancer.AccountPool, store *requestdb.Store) gin
 		}
 		setUnsupportedParameters(c, unsupported)
 		// 请求体带完整历史时，显式会话在绑定账号冷却或失效后可按完整历史换号重建网页会话
-		ctx := withToolCallIDs(withFullHistory(c.Request.Context(), geminiContentsHaveFullHistory(request.Contents)), geminiCallIDs(request.Contents))
-		c.Request = c.Request.WithContext(ctx)
+		callIDs := geminiCallIDs(request.Contents)
+		ctx := withToolCallIDs(withFullHistory(c.Request.Context(), geminiContentsHaveFullHistory(request.Contents)), callIDs)
 		sessionKey := conversationKey(request.PreviousResponseID, request.ConversationID, c.GetHeader("X-Conversation-ID"))
 		var system string
 		var turns []historyTurn
 		if sessionKey == "" {
 			system = geminiSystemText(request.SystemInstruction)
 			turns = geminiHistoryTurns(request.Contents)
-			// 完整前缀历史键优先：命中时直接用当前轮次的会话状态；失效或系统指令变化时用工具调用 ID 兜底
+			// 完整前缀历史键优先；失效或系统指令变化时以工具调用 ID 或尾部指纹锁定原账号并在原账号重建
 			sessionKey = continuedHistoryKey(system, bridge, turns)
 			if sessionKey == "" {
-				sessionKey = toolSessionKey(geminiCallIDs(request.Contents))
+				ctx = withLockedAccount(ctx, pool, toolSessionKey(callIDs), requestTailKey(turns))
 			}
 		}
+		explicitThinking := bytes.Contains(request.GenerationConfig, []byte(`"thinkingConfig"`))
+		ctx = withStickySession(ctx, autoStickySession(sessionKey, requestHasFullHistory(ctx), len(bridge.Definitions) > 0, explicitThinking))
+		c.Request = c.Request.WithContext(ctx)
 		responseID := fmt.Sprintf("resp_%d", time.Now().UnixNano())
 		streaming := method == "streamGenerateContent"
 		count := geminiCandidateCount(request)
@@ -434,18 +437,6 @@ func geminiToolNames(contents []GeminiContent) map[string]string {
 	return names
 }
 
-// geminiThoughtText 返回一轮 Gemini 内容中回传的思考原文
-func geminiThoughtText(parts []GeminiPart) string {
-	var thought strings.Builder
-	for _, part := range parts {
-		if part.Thought && strings.TrimSpace(part.Text) != "" {
-			thought.WriteString(part.Text)
-			thought.WriteString("\n")
-		}
-	}
-	return strings.TrimSpace(thought.String())
-}
-
 // geminiPartCallIDs 返回内容部件里的函数调用与结果 ID
 func geminiPartCallIDs(parts []GeminiPart) []string {
 	var ids []string
@@ -528,36 +519,12 @@ func buildGeminiPrompt(c *gin.Context, client *gemini.Client, request GeminiGene
 		turns = append(turns, transcriptTurn{Role: "system", Text: text})
 		files = append(files, attachments...)
 	}
-	assistantTurns := 0
-	for _, content := range contents {
-		if transcriptRole(content.Role) == "assistant" {
-			assistantTurns++
-		}
-	}
-	assistantIndex := 0
-	thoughtInjected := false
 	for _, content := range contents {
 		text, attachments, err := decodeGeminiParts(c, client, content.Parts, toolNames)
 		if err != nil {
 			return "", nil, err
 		}
 		role := transcriptRole(content.Role)
-		if role == "assistant" {
-			// 换号重建网页会话（continuation 为 false）时把最近几轮历史思考降级拼入助手转录块：
-			// 优先用请求里回传的 thought 部件，其次按同轮函数调用 ID 从思考缓存取回；同号续接完全不变
-			if !continuation && assistantIndex >= assistantTurns-thoughtRebuildTurns {
-				thought := geminiThoughtText(content.Parts)
-				if block := rebuildThoughtsForTurn(thought, geminiPartCallIDs(content.Parts)); block != "" {
-					thoughtInjected = true
-					if text != "" {
-						text = block + "\n" + text
-					} else {
-						text = block
-					}
-				}
-			}
-			assistantIndex++
-		}
 		turns = append(turns, transcriptTurn{Role: role, Text: text})
 		files = append(files, attachments...)
 	}
@@ -565,7 +532,11 @@ func buildGeminiPrompt(c *gin.Context, client *gemini.Client, request GeminiGene
 	if err != nil {
 		return "", nil, err
 	}
-	suffix = withThoughtEchoGuard(suffix, thoughtInjected)
+	if !continuation && requestHasFullHistory(c.Request.Context()) {
+		if budget := rebuildTokenBudget(); budget > 0 {
+			turns = limitRebuildTurns(turns, suffix, budget)
+		}
+	}
 	if codeFenceRequested(c) {
 		suffix += "\n\n" + codeFenceInstruction
 	}

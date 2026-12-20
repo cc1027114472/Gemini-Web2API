@@ -17,6 +17,10 @@ import (
 // historyKeyPrefix 是按对话历史续接网页会话的会话键前缀
 const historyKeyPrefix = "hist_"
 
+// tailKeyPrefix 是账号锁定的尾部指纹键前缀：只看最近一轮用户消息与助手回复，
+// 系统指令或工具定义变化、客户端压缩历史导致完整前缀失配时仍能锁定原账号
+const tailKeyPrefix = "tail_"
+
 // historyTurn 是参与历史会话键的一条消息：角色、去掉首尾空白的正文与工具调用，思考、工具调用 ID 与缓存标记不参与
 type historyTurn struct {
 	Role  string        `json:"r"`
@@ -89,6 +93,41 @@ func continuedHistoryKey(system string, bridge ToolBridge, turns []historyTurn) 
 	return ""
 }
 
+// requestTailKey 返回请求历史中最近一轮问答对应的尾部指纹键，未登记到网页会话时返回空；
+// 它只用于账号锁定：完整前缀键失配时在原账号按完整历史重建网页会话，不直接续接旧游标
+func requestTailKey(turns []historyTurn) string {
+	for index := len(turns) - 1; index > 0; index-- {
+		if turns[index].Role != "assistant" {
+			continue
+		}
+		user := index - 1
+		for user >= 0 && turns[user].Role != "user" {
+			user--
+		}
+		if user < 0 {
+			return ""
+		}
+		key := tailHistoryKey(turns[user], turns[index])
+		if key == "" {
+			return ""
+		}
+		if _, _, _, ok := conversations.get(key); ok {
+			return key
+		}
+		return ""
+	}
+	return ""
+}
+
+// tailHistoryKey 计算一轮用户输入与助手回复的尾部指纹键，不包含系统指令、工具定义与 schema
+func tailHistoryKey(user historyTurn, reply historyTurn) string {
+	keys := historyKeys("", ToolBridge{}, []historyTurn{user}, reply)
+	if len(keys) == 0 {
+		return ""
+	}
+	return tailKeyPrefix + strings.TrimPrefix(keys[0], historyKeyPrefix)
+}
+
 // rememberHistory 把请求历史加上本轮回答后的会话键登记到本轮网页会话，供不带会话标识的客户端下一轮续接；回答按客户端可能回传的几种渲染各登记一次，projection 为流式请求的输出投影，非流式为 nil，turns 为空表示请求带有会话标识，续接官网会话开关关闭时不登记
 func rememberHistory(ctx context.Context, pool *balancer.AccountPool, result generationResult, system string, bridge ToolBridge, turns []historyTurn, projection *streamProjection) {
 	if len(turns) == 0 || !continueSession.Load() {
@@ -127,8 +166,32 @@ func rememberHistory(ctx context.Context, pool *balancer.AccountPool, result gen
 		addReply(text)
 	}
 	keys := historyKeys(system, bridge, turns, replies...)
-	conversations.put(state, accountID, contextTokens, keys...)
-	for _, key := range keys {
+	// 尾部指纹只登记到账号绑定，不参与完整前缀的网页游标续接
+	tailKeys := make([]string, 0, len(replies))
+	seenTail := make(map[string]struct{}, len(replies))
+	lastUser := -1
+	for index := len(turns) - 1; index >= 0; index-- {
+		if turns[index].Role == "user" {
+			lastUser = index
+			break
+		}
+	}
+	if lastUser >= 0 {
+		for _, reply := range replies {
+			key := tailHistoryKey(turns[lastUser], reply)
+			if key == "" {
+				continue
+			}
+			if _, exists := seenTail[key]; exists {
+				continue
+			}
+			seenTail[key] = struct{}{}
+			tailKeys = append(tailKeys, key)
+		}
+	}
+	allKeys := append(append([]string(nil), keys...), tailKeys...)
+	conversations.put(state, accountID, contextTokens, allKeys...)
+	for _, key := range allKeys {
 		pool.BindSession(key, accountID)
 	}
 	// 工具调用 ID 粘性索引：下一轮带回调用 ID 时即使系统指令/工具定义变了也能定位到这些会话键

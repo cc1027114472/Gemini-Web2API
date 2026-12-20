@@ -1002,7 +1002,7 @@ sec-fetch-dest, sec-fetch-storage-access, referer, accept-encoding, accept-langu
 
 - **Temporary Chat 与普通会话**：`GEMINI_SAVE_HISTORY=false` 时使用 Temporary Chat。登录账号带客户端工具定义或使用 Task、Deep Research、视频、音乐与 GIF 模型的请求使用普通会话，续接这些普通会话的请求即使不带工具定义或换用普通模型也使用普通会话；这些普通会话不写入账本库的会话表，生成结束后从账号历史删除，见 [Task](#task) 的“不保存历史时的清理”
 - **显式 session**：`GEMINI_CONTINUE_SESSION=true` 时，显式网页 session 保存三元组与续接令牌并固定到产生它的账号
-- **按历史续接的会话键**：`GEMINI_CONTINUE_SESSION=true` 时，不带 session 的 Chat、Anthropic Messages、Responses 与 Gemini `generateContent`、`streamGenerateContent` 请求以 system（Gemini 为 `systemInstruction`）、提示词中发送的函数定义（`tool_choice` 为 `none` 时不发送）、响应 JSON Schema 与最后一个 assistant 轮（Gemini 为 model 轮）及之前的消息计算会话键。该键由本服务上一轮回答登记且所属账号有空闲请求槽时续接该网页 session，只发送最后一个 assistant 轮之后的消息，续接失败时新建会话发送完整历史；其余无 session 请求相互独立
+- **按历史续接的会话键**：`GEMINI_CONTINUE_SESSION=true` 时，不带 session 的 Chat、Anthropic Messages、Responses 与 Gemini `generateContent`、`streamGenerateContent` 请求以 system（Gemini 为 `systemInstruction`）、提示词中发送的函数定义（`tool_choice` 为 `none` 时不发送）、响应 JSON Schema 与最后一个 assistant 轮（Gemini 为 model 轮）及之前的消息计算会话键。该键由本服务上一轮回答登记时，若所属账号可调度则续接该网页 session，只发送最后一个 assistant 轮之后的消息；所属账号繁忙或短冷却时先在绑定账号上等待，超过 `STICKY_WAIT_TIMEOUT` 或明确不可用才按完整可见历史重建并改绑。完整前缀因 system、工具定义或客户端压缩而失配时，再按工具调用 ID、最近问答尾部指纹或会话亲和锁定原账号；纯单轮无状态请求不属于粘性会话，按普通轮询选号
 - **登记的键**：在生成媒体下载内联后，按回答正文、渲染后的正文、带来源链接的正文、Gemini 结构化内容段（`inlineData`、`executableCode`、`codeExecutionResult`，含流式正文在前的顺序）与 Responses `image_generation_call` 回传形态各算一次并去重；工具调用参数按键排序，工具调用 ID、思考块与 `cache_control` 不参与
 - **回传内容的规范化**：Gemini `inlineData` 的 `data` 接受 URL-safe、无填充或 `data:` 前缀并规范为标准 Base64；连续的 model 内容按顺序直接拼接为一轮，google-genai SDK chats 把流式回答的每个分块记为一个 model 内容
 - **继续较早的回答**：客户端从会话最新一轮回答继续时按官网追问编码；从较早的回答继续时按官网“编辑该回答之后的提问”编码，从该回答分叉
@@ -1922,9 +1922,14 @@ OpenAI 与 Anthropic Files、Videos 与 Responses `input_items` 列表的分页�
 
 Anthropic Messages 的 `messages` 可以为空，只有 `system` 时按 system 作答；`max_tokens` 可以省略。Responses 只有 `instructions` 时同样按 system 作答。Gemini `generateContent`、`streamGenerateContent` 与 `countTokens` 的 `contents` 为空时以 `systemInstruction` 作为 user 轮，两者都为空时返回 400 `INVALID_ARGUMENT`。
 
-会话续接开关 `GEMINI_CONTINUE_SESSION`：
+自动会话模式开关 `GEMINI_CONTINUE_SESSION`（默认 `true`）：
 
-- **打开**：会话登记（CID、RID、RCID、续接令牌、轮数、模型 mode、所属账号与上下文 token 数）写入 `data/requests.db` 的 `sessions` 表并按到期时间清理；启动时恢复未过期的会话，所属账号就绪后重新绑定，`previous_response_id` 与会话 ID 在 `SESSION_TTL` 内继续同一网页会话
+- **自动分流**：不带历史、工具、显式思考与会话标识的单轮请求视为普通 API 调用，按 `ROUTING_STRATEGY` 选号，仅在内存保留短期快照以便下一轮携带历史时升级；带工具、完整历史、显式会话标识或显式思考（Chat `reasoning_effort`/`include_reasoning`/`thinking_config`、Responses `reasoning`、Claude `thinking`、Gemini `thinkingConfig`）的请求视为编程或多轮粘性会话
+- **账号锁定与等待**：粘性会话绑定一个账号，不在每次失败后随机跳号。原账号繁忙、达到并发上限或处于短冷却时，在该账号上最多等待 `STICKY_WAIT_TIMEOUT`（默认 `20s`）；冷却结束超过等待上限或账号永久不可用时立即放弃，不空等。等待期间客户端断开则结束请求
+- **失配与原账号重建**：system、工具定义或压缩后的历史导致完整前缀键失配时，依次用工具调用 ID、最近一轮问答的尾部指纹（不含 system、工具定义与 schema）与会话亲和锁定原账号，在原账号重建网页会话；完整前缀匹配失败不会直接触发换号。最近一轮问答一致而前缀变化时仍保留原账号绑定
+- **换号重建**：只有在原账号等待超时、不可用或明确会话丢失时才换号；换号重建与同号重建都只重放可见对话（用户/助手文本、工具调用与工具结果），绝不把历史思考摘要、Anthropic `thinking`/`redacted_thinking`、Chat `reasoning_content`、Responses `reasoning` 或 Gemini `thought` 部件写回提示词，也不保留任何思考缓存或回显过滤。重建后的提示词按 `REBUILD_MAX_TOKENS`（默认 `60000`）裁剪，优先整轮丢弃最旧的非 system 历史，仍超出时折叠较早的超大文本；裁剪不会删除当前用户问题
+- **同一网页会话节流**：同一 CID 上连续续接的请求之间加入 300–1200ms 随机抖动（`STICKY_JITTER=true` 时开启），模拟网页端连续输入的间隔；首轮新会话与关闭开关时不抖动
+- **临时会话**：`GEMINI_SAVE_HISTORY=false` 时，普通无状态单轮请求标记为 Temporary Chat 以便稍后清理；一旦被下一轮续接或属于粘性会话，即转为正式保留的网页会话
 - **关闭**：每个请求新建网页会话，响应不带会话 ID 与 `X-Conversation-ID` 响应头
   - Responses 的 `previous_response_id` 以响应链重建完整输入，指向的响应没有保存时返回 404
   - `conversation` 以 `stored_responses` 中记录同一 `conversation` 的全部响应按创建时间重建完整输入，没有已保存的响应时作为新对话发送，本轮响应以该 `conversation` 保存

@@ -121,7 +121,8 @@ func ResponsesHandler(pool *balancer.AccountPool, store *requestdb.Store) gin.Ha
 			return
 		}
 		// 请求体带完整历史时，显式会话在绑定账号冷却或失效后可按完整历史换号重建网页会话
-		ctx := withToolCallIDs(withFullHistory(c.Request.Context(), responsesInputHasFullHistory(request.Input, bridge.Definitions)), responsesCallIDs(request.Input))
+		callIDs := responsesCallIDs(request.Input)
+		ctx := withToolCallIDs(withFullHistory(c.Request.Context(), responsesInputHasFullHistory(request.Input, bridge.Definitions)), callIDs)
 		c.Request = c.Request.WithContext(ctx)
 		sessionKey := conversationKey(request.PreviousResponseID, conversationID, c.GetHeader("X-Conversation-ID"))
 		var turns []historyTurn
@@ -130,9 +131,12 @@ func ResponsesHandler(pool *balancer.AccountPool, store *requestdb.Store) gin.Ha
 			// 完整前缀历史键优先：命中时直接用当前轮次的会话状态；失效或系统指令变化时用工具调用 ID 兜底
 			sessionKey = continuedHistoryKey(request.Instructions, bridge, turns)
 			if sessionKey == "" {
-				sessionKey = toolSessionKey(responsesCallIDs(request.Input))
+				// 完整前缀失配时以工具调用 ID 或尾部指纹锁定原账号，在原账号按完整历史重建网页会话
+				ctx = withLockedAccount(ctx, pool, toolSessionKey(callIDs), requestTailKey(turns))
 			}
 		}
+		ctx = withStickySession(ctx, autoStickySession(sessionKey, requestHasFullHistory(ctx), len(bridge.Definitions) > 0, len(request.Reasoning) > 0))
+		c.Request = c.Request.WithContext(ctx)
 		rebuilt, instructionsChanged := rebuiltResponsesRequest(c.Request.Context(), store, request, conversationID)
 		if rebuilt == nil && request.PreviousResponseID != "" && sessionKey == "" {
 			writeResponseNotFound(c, request.PreviousResponseID)
@@ -142,6 +146,9 @@ func ResponsesHandler(pool *balancer.AccountPool, store *requestdb.Store) gin.Ha
 		if rebuilt != nil {
 			policy = sessionRebuild
 			if instructionsChanged {
+				// instructions 变化导致前缀失配：在原会话绑定的账号上重建，不直接跳号
+				ctx = withLockedAccount(ctx, pool, sessionKey)
+				c.Request = c.Request.WithContext(ctx)
 				sessionKey = ""
 			}
 		}

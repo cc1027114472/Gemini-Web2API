@@ -82,21 +82,29 @@ func ClaudeMessagesHandler(pool *balancer.AccountPool) gin.HandlerFunc {
 		}
 		// 请求体带完整历史时，显式会话在绑定账号冷却或失效后可按完整历史换号重建网页会话；
 		// _session_ 只做账号亲和，网页游标续接键仍由显式会话头/历史键/工具调用索引决定
-		ctx := withToolCallIDs(withFullHistory(c.Request.Context(), claudeMessagesHaveFullHistory(request.Messages)), claudeCallIDs(request.Messages))
-		ctx = withAccountAffinity(ctx, claudeSessionKey(request.Metadata))
-		c.Request = c.Request.WithContext(ctx)
+		callIDs := claudeCallIDs(request.Messages)
+		ctx := withToolCallIDs(withFullHistory(c.Request.Context(), claudeMessagesHaveFullHistory(request.Messages)), callIDs)
+		affinityKey := claudeSessionKey(request.Metadata)
+		ctx = withAccountAffinity(ctx, affinityKey)
 		sessionKey := conversationKey(request.PreviousResponseID, request.ConversationID, c.GetHeader("X-Conversation-ID"))
 		var system string
 		var turns []historyTurn
 		if sessionKey == "" {
 			system, _ = claude.ParseSystemPrompt(request.System)
 			turns = claudeHistoryTurns(request.Messages)
-			// 完整前缀历史键优先：命中时直接用当前轮次的会话状态；失效或系统指令变化时用工具调用 ID 兜底
+			// 完整前缀历史键优先：命中时直接用当前轮次的会话状态；失效或系统指令变化时
+			// 以工具调用 ID、尾部指纹或终端亲和键锁定原账号，在原账号按完整历史重建网页会话
 			sessionKey = continuedHistoryKey(system, bridge, turns)
 			if sessionKey == "" {
-				sessionKey = toolSessionKey(claudeCallIDs(request.Messages))
+				ctx = withLockedAccount(ctx, pool, toolSessionKey(callIDs), requestTailKey(turns))
+				if !requestStickyAffinity(ctx) && affinityKey != "" && requestHasFullHistory(ctx) && pool.SessionBound(affinityKey) {
+					ctx = withStickyAffinity(ctx)
+				}
 			}
 		}
+		explicitThinking := request.Thinking != nil && !strings.EqualFold(request.Thinking.Type, "disabled")
+		ctx = withStickySession(ctx, autoStickySession(sessionKey, requestHasFullHistory(ctx), len(bridge.Definitions) > 0, explicitThinking))
+		c.Request = c.Request.WithContext(ctx)
 
 		if request.Stream {
 			setSSEHeaders(c)
@@ -415,36 +423,13 @@ func buildClaudePrompt(c *gin.Context, client *gemini.Client, request claude.Cla
 			turns = append(turns, transcriptTurn{Role: "system", Text: system})
 		}
 	}
-	assistantTurns := 0
-	for _, message := range messages {
-		if transcriptRole(message.Role) == "assistant" {
-			assistantTurns++
-		}
-	}
 	toolNames := claudeToolNames(request.Messages)
-	assistantIndex := 0
-	thoughtInjected := false
 	for _, message := range messages {
 		content, attachments, err := decodeMessageContent(c.Request.Context(), message.Content, client, toolNames)
 		if err != nil {
 			return "", nil, err
 		}
 		role := transcriptRole(message.Role)
-		if role == "assistant" {
-			// 换号重建网页会话（continuation 为 false）时把最近几轮的历史思考降级拼入助手转录块，同号续接完全不变
-			if !continuation && assistantIndex >= assistantTurns-thoughtRebuildTurns {
-				thought, callIDs := claudeThoughtAndCallIDs(message.Content)
-				if block := rebuildThoughtsForTurn(thought, callIDs); block != "" {
-					thoughtInjected = true
-					if content != "" {
-						content = block + "\n" + content
-					} else {
-						content = block
-					}
-				}
-			}
-			assistantIndex++
-		}
 		turns = append(turns, transcriptTurn{Role: role, Text: content})
 		files = append(files, attachments...)
 	}
@@ -452,7 +437,6 @@ func buildClaudePrompt(c *gin.Context, client *gemini.Client, request claude.Cla
 	if err != nil {
 		return "", nil, err
 	}
-	suffix = withThoughtEchoGuard(suffix, thoughtInjected)
 	if bridge.URLContext && len(request.Messages) > 0 {
 		last := request.Messages[len(request.Messages)-1]
 		if last.Role == "user" {
@@ -462,6 +446,11 @@ func buildClaudePrompt(c *gin.Context, client *gemini.Client, request claude.Cla
 				suffix += "\n\n" + section
 				files = append(files, pageFiles...)
 			}
+		}
+	}
+	if !continuation && requestHasFullHistory(c.Request.Context()) {
+		if budget := rebuildTokenBudget(); budget > 0 {
+			turns = limitRebuildTurns(turns, suffix, budget)
 		}
 	}
 	prompt, files := transcriptPrompt(turns, suffix, files)
@@ -513,21 +502,15 @@ func claudeToolNames(messages []claude.Message) map[string]string {
 	return names
 }
 
-// claudeThoughtAndCallIDs 取出一轮 Claude 消息里回传的思考原文与工具调用/结果 ID
-func claudeThoughtAndCallIDs(raw json.RawMessage) (string, []string) {
+// claudeMessageCallIDs 返回一轮 Claude 消息里的工具调用与结果 ID，用于工具调用粘性索引
+func claudeMessageCallIDs(raw json.RawMessage) []string {
 	blocks, _, err := claude.ParseMessageContent(raw)
 	if err != nil {
-		return "", nil
+		return nil
 	}
-	var thought strings.Builder
 	var ids []string
 	for _, block := range blocks {
 		switch block.Type {
-		case "thinking":
-			if strings.TrimSpace(block.Thinking) != "" {
-				thought.WriteString(block.Thinking)
-				thought.WriteString("\n")
-			}
 		case "tool_use":
 			if block.ID != "" {
 				ids = append(ids, block.ID)
@@ -538,15 +521,14 @@ func claudeThoughtAndCallIDs(raw json.RawMessage) (string, []string) {
 			}
 		}
 	}
-	return strings.TrimSpace(thought.String()), ids
+	return ids
 }
 
 // claudeCallIDs 返回消息历史中全部工具调用与结果 ID，用于工具调用粘性索引
 func claudeCallIDs(messages []claude.Message) []string {
 	var ids []string
 	for _, message := range messages {
-		_, callIDs := claudeThoughtAndCallIDs(message.Content)
-		ids = append(ids, callIDs...)
+		ids = append(ids, claudeMessageCallIDs(message.Content)...)
 	}
 	return ids
 }

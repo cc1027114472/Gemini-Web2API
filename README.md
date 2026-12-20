@@ -260,9 +260,12 @@ GET    /v1/models
 ```
 
 - **Responses**：默认保存到 `data/requests.db` 30 天，可读取、列出输入与删除，`store: false` 不保存；`background: true` 立即返回 `queued`，之后轮询或取消
-- **续接**：
-  - 每个请求默认新建网页会话并发送完整对话：Responses 的 `previous_response_id` 由已保存的响应链补全前文，指向的响应没有保存时返回 404；`conversation` 由该 ID 已保存的响应补全前文，没有已保存的响应时开始新对话；其余续接字段（Chat、Anthropic 与 Gemini 的 `previous_response_id` 与会话 ID、`X-Conversation-ID` 请求头）返回 400
-  - `GEMINI_CONTINUE_SESSION=true`（实验性）时多轮对话续接上一轮所在的网页会话，只发送新消息，响应带会话 ID：`previous_response_id` 与会话 ID 在服务重启后的 `SESSION_TTL` 内仍可续接，每轮发送完整历史的客户端在历史与上一轮回答一致时续接同一网页会话
+- **自动会话锁定与续接**（`GEMINI_CONTINUE_SESSION=true`，默认开启）：
+  - 网关自动判断：没有历史、工具、显式思考或会话标识的单轮 API 请求按 `ROUTING_STRATEGY` 普通选号，并保留短期内存快照供下一轮升级为粘性会话
+  - 带工具、多轮历史、显式会话 ID 或显式思考的请求锁定同一账号，续接上一轮官网会话只发送新消息；原账号繁忙或短冷却时先等待（最长 `STICKY_WAIT_TIMEOUT`），仍不可用才用可见历史在新账号重建并改绑；`previous_response_id` 与会话 ID 在服务重启后的 `SESSION_TTL` 内仍可续接
+  - 系统指令、工具定义变化或客户端压缩历史导致完整前缀失配时，按工具调用 ID、最近问答尾部指纹或会话亲和锁定原账号，在原账号重建新网页会话，不直接跳号
+  - 重建只重放可见的用户、助手文本与工具调用/结果，不重放历史思考、隐藏 CoT 或思考缓存；重建提示词按 `REBUILD_MAX_TOKENS` 裁剪；同一网页会话的连续请求按 `STICKY_JITTER` 加入轻量随机间隔
+  - 关闭（`GEMINI_CONTINUE_SESSION=false`）时每个请求新建网页会话并发送完整对话：Responses 的 `previous_response_id` 由已保存的响应链补全前文，指向的响应没有保存时返回 404；`conversation` 由该 ID 已保存的响应补全前文，没有已保存的响应时开始新对话；其余续接字段（Chat、Anthropic 与 Gemini 的 `previous_response_id` 与会话 ID、`X-Conversation-ID` 请求头）返回 400
 - **文件**：上传的文件保存在 `data/files/`，生成请求以 `file_id` 引用；`expires_after` 按 OpenAI 规则设置到期时间，`purpose=batch` 的文件默认 30 天后删除；文件总量超过 4 GiB 时从最早的文件起删除
 - **朗读**：`/v1/audio/speech` 使用官网回答的朗读功能，输出 mp3、opus、wav、flac 或 pcm，`voice` 与 `speed` 不生效
 - **转写与翻译**：由所选对话模型完成
@@ -398,7 +401,10 @@ OpenAI SDK 的 base URL 使用 `http://127.0.0.1:8007/v1`；Claude 和 Google Ge
 | 变量 | 说明 | 默认值 |
 | --- | --- | --- |
 | `GEMINI_SAVE_HISTORY` | 是否写入 Gemini 官网历史记录 | `false` |
-| `GEMINI_CONTINUE_SESSION` | 多轮对话续接上一轮所在的 Gemini 官网会话，只发送新消息（实验性） | `false` |
+| `GEMINI_CONTINUE_SESSION` | 自动会话模式：单轮 API 请求无状态轮询，多轮/编程/带工具请求锁定账号并续接官网会话；关闭时每个请求新建会话 | `true` |
+| `STICKY_WAIT_TIMEOUT` | 锁定账号繁忙或短冷却时的最长等待时间；超时或冷却超过该时间才换号重建 | `20s` |
+| `STICKY_JITTER` | 同一网页会话连续续接请求之间加入 300–1200ms 随机间隔 | `true` |
+| `REBUILD_MAX_TOKENS` | 换号重建时单次提示词 token 预算，超出时优先裁剪最旧轮次与超大历史文本；0 不裁剪 | `60000` |
 | `NONSTREAM_KEEPALIVE` | 非流式请求等待结果期间每 10 秒写出一个换行 | `true` |
 | `FAKE_STREAM` | 流式请求收齐完整结果后再按流式输出 | `false` |
 | `GEMINI_AUTH_STATES` | 认证文件或目录，多个路径用逗号分隔 | `auth` |
@@ -438,6 +444,7 @@ OpenAI SDK 的 base URL 使用 `http://127.0.0.1:8007/v1`；Claude 和 Google Ge
 - `MODEL_ACCOUNTS` 未列出的模型可用全部账号，列出的模型只在指定账号中选号，与 `API_KEY_ACCOUNTS` 同时生效；也可在管理端“模型”页的模型详情中勾选
 - `MAX_ACCOUNT_SWITCHES` 不计额度用尽与频率限制（由 `MAX_QUOTA_SWITCHES` 单独控制，默认不限）；换号次数用尽后，首个输出之前的断流与 5xx 仍在同一账号上最多重新生成 3 次
 - `ACCOUNT_SWITCH_INTERVAL` 仅在切换到另一个账号前生效，等待期间客户端断开即结束，同号重新生成不等待
+- `STICKY_WAIT_TIMEOUT` 只作用于绑定账号的繁忙与短冷却等待；冷却结束时间超过该值或账号永久不可用时直接换号重建，不空等
 - `FIRST_EVENT_HEDGE` 在原请求迟迟没有首个输出时用另一个空闲账号发出同一请求，采用先返回的一个；`auto` 按各模型近 24 小时首个输出等待的 p95 发起
 - `FIRST_EVENT_TIMEOUT` 每次尝试从取得账号起独立计时，收到首个内容事件即停止；到时取消本次尝试并换号，计入 `MAX_ACCOUNT_SWITCHES`、不冷却账号，没有可换账号或换号用尽时返回 504；排除 `background: true` 后台请求，与 `FIRST_EVENT_HEDGE` 同开时原请求与备用请求各自计时，建议大于备用请求等待秒数
 

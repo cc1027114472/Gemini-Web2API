@@ -39,9 +39,9 @@ export const settingsMessages = defineMessages({
       '流式请求收齐完整结果后再输出，中途中断时换账号重新生成，首个输出要等到回答完成',
     saveHistory: '保存官网历史',
     saveHistoryHint: '对话写入 Gemini 官网的历史记录；修改后账号重新初始化',
-    continueSession: '续接官网会话（实验性）',
+    continueSession: '自动会话锁定（推荐）',
     continueSessionHint:
-      '多轮对话在上一轮所在的 Gemini 官网会话中继续，只发送新消息；关闭时每个请求新建会话并发送完整对话',
+      '开启后自动判断：单轮 API 请求按轮询选号，编程与多轮会话锁定原账号并续接同一官网会话，原账号繁忙时短暂等待；关闭后每个请求新建会话',
     modelMapping: '模型映射',
     hiddenModels: '开放模型',
     accountCooldown: '账号冷却',
@@ -214,9 +214,9 @@ export const settingsMessages = defineMessages({
       '串流請求收齊完整結果後再輸出，中途中斷時換帳號重新產生，第一個輸出要等到回答完成',
     saveHistory: '儲存到 Gemini 網頁應用程式紀錄',
     saveHistoryHint: '對話寫入 Gemini 網頁應用程式的歷史紀錄；修改後帳號重新初始化',
-    continueSession: '接續 Gemini 網頁應用程式對話（實驗功能）',
+    continueSession: '自動鎖定賬號與續接會話（推薦）',
     continueSessionHint:
-      '多輪對話在上一輪所在的 Gemini 網頁應用程式對話中繼續，只傳送新訊息；關閉時每個請求都會建立新對話並傳送完整對話內容',
+      '開啟後自動判斷：單輪 API 請求按輪詢選號，程式設計與多輪會話鎖定原賬號並續接同一官網對話，原賬號繁忙時短暫等待；關閉後每個請求建立新對話',
     modelMapping: '模型對應',
     hiddenModels: '開放模型',
     accountCooldown: '帳號冷卻',
@@ -390,9 +390,9 @@ export const settingsMessages = defineMessages({
     saveHistory: 'Save to Gemini web app history',
     saveHistoryHint:
       'Conversations are written to the Gemini web app history; accounts re-initialize on change',
-    continueSession: 'Continue Gemini web app chats (experimental)',
+    continueSession: 'Automatic conversation affinity (recommended)',
     continueSessionHint:
-      'Multi-turn conversations continue in the Gemini web app chat of the previous turn and send only new messages; when off, each request starts a new chat with the full conversation',
+      'When on, single-turn API calls use round-robin while multi-turn and programming conversations stay on one account and continue the same web chat, waiting briefly when that account is busy. When off, every request starts a new chat.',
     modelMapping: 'Model mapping',
     hiddenModels: 'Visible models',
     accountCooldown: 'Account cooldown',
@@ -578,9 +578,9 @@ export const settingsMessages = defineMessages({
     saveHistory: 'Gemini ウェブアプリの履歴に保存',
     saveHistoryHint:
       '会話を Gemini ウェブアプリの履歴に書き込みます。変更するとアカウントは再初期化されます',
-    continueSession: 'Gemini ウェブアプリのチャットを続ける（試験運用）',
+    continueSession: '自動アカウント固定と会話継続（推奨）',
     continueSessionHint:
-      '複数ターンの会話を前のターンと同じ Gemini ウェブアプリのチャットで続け、新しいメッセージだけを送信します。オフの場合はリクエストごとに新しいチャットを作成し、会話全体を送信します',
+      'オンにすると自動判定します：単発 API リクエストはラウンドロビンで選び、プログラミングや複数ターンの会話は同じアカウントの同じウェブチャットを継続し、混雑時は短時間待機します。オフではリクエストごとに新しいチャットを作成します',
     modelMapping: 'モデルの対応付け',
     hiddenModels: '公開モデル',
     accountCooldown: 'アカウントのクールダウン',
@@ -763,9 +763,9 @@ export const settingsMessages = defineMessages({
       '스트리밍 요청의 전체 결과를 받은 뒤 출력합니다. 중간에 끊기면 다른 계정으로 다시 생성하며 첫 출력은 답변이 완료될 때 도착합니다',
     saveHistory: 'Gemini 웹 앱 기록에 저장',
     saveHistoryHint: '대화를 Gemini 웹 앱 기록에 남깁니다. 변경하면 계정이 다시 초기화됩니다',
-    continueSession: 'Gemini 웹 앱 채팅 이어가기(실험용)',
+    continueSession: '자동 계정 고정 및 대화 이어가기(권장)',
     continueSessionHint:
-      '여러 턴의 대화를 이전 턴과 같은 Gemini 웹 앱 채팅에서 이어가며 새 메시지만 보냅니다. 끄면 요청마다 새 채팅을 만들고 전체 대화를 보냅니다',
+      '켜면 자동으로 판단합니다: 단일 API 요청은 라운드 로빈으로 계정을 고르고, 프로그래밍과 여러 턴 대화는 같은 계정의 같은 웹 채팅에서 이어가며 계정이 바쁠 때는 잠시 기다립니다. 끄면 요청마다 새 채팅을 만듭니다',
     modelMapping: '모델 매핑',
     hiddenModels: '공개 모델',
     accountCooldown: '계정 쿨다운',
@@ -948,9 +948,9 @@ export const settingsMessages = defineMessages({
     saveHistory: 'Enregistrer dans l’historique de l’application Web Gemini',
     saveHistoryHint:
       'Les conversations sont écrites dans l’historique de l’application Web Gemini ; les comptes se réinitialisent après modification',
-    continueSession: 'Poursuivre les discussions de l’application Web Gemini (expérimental)',
+    continueSession: 'Affinité de compte automatique (recommandé)',
     continueSessionHint:
-      'Les conversations à plusieurs tours se poursuivent dans la discussion de l’application Web Gemini du tour précédent et n’envoient que les nouveaux messages ; désactivé, chaque requête ouvre une nouvelle discussion avec toute la conversation',
+      'Activé, les appels API à un seul tour utilisent le round-robin tandis que les conversations multi-tours et de programmation restent sur un même compte et poursuivent la même discussion web, avec une courte attente si le compte est occupé. Désactivé, chaque requête ouvre une nouvelle discussion',
     modelMapping: 'Correspondance des modèles',
     hiddenModels: 'Modèles ouverts',
     accountCooldown: 'Pause des comptes',
@@ -1139,9 +1139,9 @@ export const settingsMessages = defineMessages({
     saveHistory: 'Im Verlauf der Gemini Web-App speichern',
     saveHistoryHint:
       'Unterhaltungen werden im Verlauf der Gemini Web-App gespeichert; Konten werden nach einer Änderung neu initialisiert',
-    continueSession: 'Chats in der Gemini Web-App fortsetzen (experimentell)',
+    continueSession: 'Automatische Kontobindung und Gesprächsfortsetzung (empfohlen)',
     continueSessionHint:
-      'Unterhaltungen mit mehreren Runden werden im Chat der Gemini Web-App aus der vorherigen Runde fortgesetzt und senden nur neue Nachrichten; ist die Option deaktiviert, startet jede Anfrage einen neuen Chat mit der gesamten Unterhaltung',
+      'Aktiviert: Einzelne API-Aufrufe rotieren zwischen Konten, während mehrteilige und Programmier-Gespräche beim selben Konto bleiben und denselben Web-Chat fortsetzen; ist das Konto beschäftigt, wird kurz gewartet. Deaktiviert startet jede Anfrage einen neuen Chat',
     modelMapping: 'Modellzuordnung',
     hiddenModels: 'Freigegebene Modelle',
     accountCooldown: 'Konto-Sperrzeit',

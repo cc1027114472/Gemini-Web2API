@@ -343,8 +343,6 @@ func runGeneration(
 			trace.SetToolCalls(len(calls))
 		}
 	}
-	// 登记本轮思考，供客户端剥离思考或换号重建网页会话时按同轮工具调用 ID 取回
-	rememberThought(result)
 	return result, accountID, nil
 }
 
@@ -431,13 +429,11 @@ func runGenerationAttempts(
 		return generationResult{}, "", err
 	}
 	// 显式会话（conversation_id、previous_response_id 等）在请求体带完整历史时也允许换号重建：
-	// 绑定账号冷却或失效后不再直接报 503/409，而用「完整历史 + 降级思考」在新账号新建网页会话并改绑会话键
+	// 绑定账号冷却或失效后不再直接报 503/409，而用可见历史在新账号新建网页会话并改绑会话键
 	rebuildable := policy == sessionRebuild || isHistoryKey(sessionKey) || (sessionKey != "" && requestHasFullHistory(ctx))
 	ctx = withSessionRebuild(ctx, rebuildable)
-	if isHistoryKey(sessionKey) && !pool.SessionIdle(sessionKey, requestedModel) {
-		sessionKey = ""
-	}
-	if _, _, _, exists := conversations.get(sessionKey); policy == sessionRebuild && !exists {
+	sticky := requestIsStickySession(ctx) || requestStickyAffinity(ctx) || isHistoryKey(sessionKey) || sessionKey != ""
+	if _, _, _, exists := conversations.get(sessionKey); policy == sessionRebuild && !exists && !(sessionKey != "" && pool.SessionBound(sessionKey)) {
 		sessionKey = ""
 	}
 	releaseSession := func() {}
@@ -477,7 +473,9 @@ func runGenerationAttempts(
 	switches, quotaSwitchCount, pinned := 0, 0, ""
 	// affinityKey 只决定新会话优先选哪个账号，不参与网页会话游标续接；affinityBlocked 表示本次请求已放弃亲和
 	affinityKey := requestAccountAffinity(ctx)
+	affinitySticky := requestStickyAffinity(ctx)
 	affinityBlocked := false
+	sameAccountRetries := 0
 	nonQuotaSwitchExhausted := func() bool {
 		limit := accountSwitches.Load()
 		return limit >= 0 && switches >= int(limit)
@@ -494,6 +492,34 @@ func runGenerationAttempts(
 		}
 		switches++
 		excludedAccountIDs[accountID] = struct{}{}
+	}
+	// fallbackBound 处理绑定账号等待超时或明确不可用：显式会话保留会话键并改绑到新账号重建，
+	// 历史键与尾部指纹则放弃旧绑定重新选号；没有完整历史可重建时返回 false 由调用方报 503
+	fallbackBound := func(boundID, key, reason string) bool {
+		trace.Progress("WARN", boundID, reason, "会话", cmp.Or(sessionKey, key))
+		if sessionKey == "" {
+			if affinityKey != "" && key == affinityKey {
+				affinityBlocked = true
+			}
+			return true
+		}
+		if !rebuildable && !newSession {
+			return false
+		}
+		if isHistoryKey(sessionKey) {
+			pool.ClearSession(sessionKey)
+			conversations.drop(sessionKey)
+			sessionKey = ""
+			newSession = true
+			requestAttempts = accountAttempts(availableAccounts)
+			return true
+		}
+		// 显式会话键保留：丢弃原账号绑定与会话状态，本轮在新账号按完整历史重建，成功后改绑到新账号
+		pool.ClearSession(sessionKey)
+		conversations.drop(sessionKey)
+		newSession = true
+		requestAttempts = accountAttempts(availableAccounts)
+		return true
 	}
 	lastAccountID := ""
 	lastFailedAt := time.Time{}
@@ -521,10 +547,14 @@ func runGenerationAttempts(
 	for attemptsLeft() {
 		selectionKey := sessionKey
 		if newSession {
-			selectionKey = ""
-			// 新建网页会话（无游标绑定或绑定已丢弃）时，若亲和账号空闲则优先落在同一账号上
-			if affinityKey != "" && !affinityBlocked && pool.SessionIdle(affinityKey, requestedModel) {
-				selectionKey = affinityKey
+			if selectionKey != "" && pool.SessionBound(selectionKey) {
+				// 原会话键仍绑定账号：保留原账号锁，本轮在它上面按完整历史重建网页会话
+			} else {
+				selectionKey = ""
+				// 强亲和锁定原账号；普通亲和只在账号空闲时优先落到同一账号
+				if affinityKey != "" && !affinityBlocked && (affinitySticky || pool.SessionIdle(affinityKey, requestedModel)) {
+					selectionKey = affinityKey
+				}
 			}
 		}
 		trace.SetStage("等待账号")
@@ -537,8 +567,48 @@ func runGenerationAttempts(
 				return generationResult{}, lastAccountID, err
 			}
 		}
-		client, accountID, releaseRequest, err := pool.AcquireForModel(ctx, selectionKey, requestedModel, excluded)
+		waitLimit := stickyWaitDuration()
+		waitBound := sticky && selectionKey != "" && pool.SessionBound(selectionKey)
+		if waitBound {
+			if wait, boundID, blocked := pool.SessionRetryAfter(selectionKey, requestedModel); blocked && boundID != "" && (waitLimit <= 0 || wait <= 0 || wait > waitLimit) {
+				if sessionKey == "" && affinityKey != "" && selectionKey == affinityKey {
+					affinityBlocked = true
+					trace.Progress("WARN", boundID, "亲和账号不可用，改走普通选号", "会话", selectionKey)
+					continue
+				}
+				if fallbackBound(boundID, selectionKey, "绑定账号暂不可用，换号重建网页会话") {
+					continue
+				}
+				return generationResult{}, boundID, &gemini.ProtocolError{HTTPStatus: 503, Message: fmt.Sprintf("The Gemini Web account that holds this conversation is unavailable (%s) and the conversation has no saved history to continue on another account", pool.PublicAccountReason(ctx, boundID, requestedModel))}
+			}
+		}
+		acquireCtx := ctx
+		var cancelAcquire context.CancelFunc
+		if waitBound {
+			// waitLimit 为 0 时也立即超时，表示绑定账号正忙或冷却时不等待，直接换号重建
+			acquireCtx, cancelAcquire = context.WithTimeout(ctx, max(waitLimit, 0))
+		}
+		client, accountID, releaseRequest, err := pool.AcquireForModel(acquireCtx, selectionKey, requestedModel, excluded)
+		timedOut := cancelAcquire != nil && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil
+		if cancelAcquire != nil {
+			cancelAcquire()
+		}
 		if err != nil {
+			if timedOut && waitBound {
+				boundID := accountID
+				if _, waitAccountID, _ := pool.SessionRetryAfter(selectionKey, requestedModel); waitAccountID != "" {
+					boundID = cmp.Or(boundID, waitAccountID)
+				}
+				if sessionKey == "" && affinityKey != "" && selectionKey == affinityKey {
+					affinityBlocked = true
+					trace.Progress("WARN", boundID, "等待亲和账号超时，改走普通选号", "会话", selectionKey)
+					continue
+				}
+				if fallbackBound(boundID, selectionKey, "等待绑定账号超时，换号重建网页会话") {
+					continue
+				}
+				return generationResult{}, boundID, &gemini.ProtocolError{HTTPStatus: 503, Message: fmt.Sprintf("The Gemini Web account that holds this conversation is unavailable (%s) and the conversation has no saved history to continue on another account", pool.PublicAccountReason(ctx, boundID, requestedModel))}
+			}
 			return generationResult{}, accountID, err
 		}
 		if client == nil && regenerating {
@@ -554,17 +624,8 @@ func runGenerationAttempts(
 				affinityBlocked = true
 				continue
 			}
-			if sessionKey != "" && !newSession && accountID != "" {
-				if rebuildable {
-					if isHistoryKey(sessionKey) {
-						sessionKey, newSession, requestAttempts = "", true, accountAttempts(availableAccounts)
-					} else {
-						// 显式会话键保留：丢弃原账号的绑定与会话状态，本轮在新账号按完整历史重建，成功后改绑到新账号
-						pool.ClearSession(sessionKey)
-						conversations.drop(sessionKey)
-						newSession = true
-						requestAttempts = accountAttempts(availableAccounts)
-					}
+			if sessionKey != "" && accountID != "" && pool.SessionBound(sessionKey) {
+				if fallbackBound(accountID, selectionKey, "绑定账号暂不可用，换号重建网页会话") {
 					continue
 				}
 				return generationResult{}, accountID, &gemini.ProtocolError{HTTPStatus: 503, Message: fmt.Sprintf("The Gemini Web account that holds this conversation is unavailable (%s) and the conversation has no saved history to continue on another account", pool.PublicAccountReason(ctx, accountID, requestedModel))}
@@ -606,7 +667,7 @@ func runGenerationAttempts(
 		accountID = winnerID
 		if err == nil {
 			result.Model = cmp.Or(result.Model, requestedModel)
-			if affinityKey != "" && (!newSession || selectionKey == affinityKey || !pool.SessionBound(affinityKey)) {
+			if affinityKey != "" && (!newSession || selectionKey == affinityKey || !pool.SessionBound(affinityKey) || affinitySticky) {
 				pool.BindSession(affinityKey, accountID)
 			}
 			if projection != nil {
@@ -632,6 +693,14 @@ func runGenerationAttempts(
 		if errors.Is(err, gemini.ErrConversationLost) && rebuildable && !newSession && !visibleOutput() {
 			trace.AttemptFailed(accountID, upstreamStatus(err), err)
 			retryPending = true
+			if sticky && sessionKey != "" && (isHistoryKey(sessionKey) || pool.SessionBound(sessionKey)) {
+				// 网页游标失效但账号仍健康：丢弃旧快照，保留会话键与账号绑定，在原账号按完整历史重建
+				conversations.drop(sessionKey)
+				newSession = true
+				requestAttempts = accountAttempts(availableAccounts)
+				trace.Progress("WARN", accountID, "网页会话丢失，在原账号重建", "会话", sessionKey)
+				continue
+			}
 			if isHistoryKey(sessionKey) {
 				sessionKey, newSession, requestAttempts = "", true, accountAttempts(availableAccounts)
 			} else {
@@ -660,6 +729,26 @@ func runGenerationAttempts(
 				sessionKey, newSession, requestAttempts = "", true, accountAttempts(availableAccounts)
 			}
 			continue
+		}
+		if sticky && (sessionKey != "" || affinitySticky) && retryableAccountError(err) && !isAccountContextError(err) && !errors.Is(err, gemini.ErrGuestAttachments) && !visibleOutput() && sameAccountRetries < regenerations {
+			isQuota := quotaSwitchError(err)
+			// 绑定账号暂时失败（额度冷却、网络抖动等）时先在原账号重建等待其恢复；超时或明确不可用后才换号
+			if !(isQuota && quotaSwitchExhausted()) && !(!isQuota && !gemini.TransientError(err) && !isOutputMismatchError(err) && nonQuotaSwitchExhausted()) {
+				trace.AttemptFailed(accountID, upstreamStatus(err), err)
+				retryPending = true
+				if sessionKey != "" {
+					conversations.drop(sessionKey)
+				}
+				newSession = true
+				requestAttempts = accountAttempts(availableAccounts)
+				sameAccountRetries++
+				if sessionKey != "" {
+					trace.Progress("WARN", accountID, "账号暂时失败，在原账号重建网页会话", "原因", err.Error())
+				} else {
+					trace.Progress("WARN", accountID, "亲和账号暂时失败，在原账号重试", "原因", err.Error())
+				}
+				continue
+			}
 		}
 		if rebuildable && sessionKey != "" && !newSession && (isAccountContextError(err) || errors.Is(err, gemini.ErrGuestAttachments) || retryableAccountError(err) && !visibleOutput()) {
 			transient := gemini.TransientError(err) || isOutputMismatchError(err)
@@ -693,6 +782,10 @@ func runGenerationAttempts(
 				requestAttempts = accountAttempts(availableAccounts)
 			}
 			continue
+		}
+		if affinitySticky && sessionKey == "" && sameAccountRetries >= regenerations {
+			// 强亲和账号连续重试仍失败，放弃亲和改走普通选号，成功后改绑会话亲和
+			affinityBlocked = true
 		}
 		if isAccountContextError(err) {
 			if sessionKey != "" && !newSession {
@@ -867,7 +960,7 @@ func runGenerationWithClient(
 			if !rebuild {
 				return generationResult{}, &gemini.ProtocolError{HTTPStatus: 409, Message: "会话绑定账号已变化，请开始新会话"}
 			}
-			// 换号降级：丢弃原账号的会话状态与绑定，本轮按完整历史（含降级思考）在新账号新建网页会话，成功后改绑到新账号
+			// 换号降级：丢弃原账号的会话状态与绑定，本轮按完整可见历史在新账号新建网页会话，成功后改绑到新账号
 			pool.ClearSession(sessionKey)
 			conversations.drop(sessionKey)
 			allowNewSession = true
@@ -880,6 +973,13 @@ func runGenerationWithClient(
 		}
 	}
 	defer conversations.hold(existingCID)()
+	if continuation && existingCID != "" {
+		// 同一网页会话的连续续接请求之间加入轻量随机间隔；已被多轮续接的临时会话转为正式会话
+		if err := conversations.waitJitter(ctx, existingCID); err != nil {
+			return generationResult{}, err
+		}
+		conversations.retainTemporary(existingCID)
+	}
 	prompt, files, err := prepare(client, continuation)
 	trace.SetMedia(len(files))
 	if err != nil {
@@ -922,10 +1022,6 @@ func runGenerationWithClient(
 	}
 	firstEventSeen := false
 	firstEventTokens := 0
-	// 只在本轮提示词确实注入了历史思考块（带在不复述约束里）时，扣住/剥离正文开头可能被模型模仿回显的思考块；
-	// 普通新会话不改变用户的原始输出
-	filterThoughtEcho := !continuation && strings.Contains(prompt, thoughtEchoGuard)
-	var echoFilter thoughtEchoFilter
 	handle := func(event gemini.Event) error {
 		if cutter != nil && cutter.matched != "" || limit != nil && limit.hit {
 			return nil
@@ -945,12 +1041,6 @@ func runGenerationWithClient(
 		}
 		if err := accumulator.Apply(event); err != nil {
 			return err
-		}
-		if filterThoughtEcho && event.Kind == gemini.EventText && event.Candidate == 0 {
-			var ok bool
-			if event, ok = echoFilter.apply(accumulator.candidate(0), event); !ok {
-				return nil
-			}
 		}
 		if isContent && !firstEventSeen {
 			firstEventSeen = true
@@ -1005,7 +1095,6 @@ func runGenerationWithClient(
 	if len(createdSessions) == 0 && accumulator.Session.CID != "" {
 		createdSessions = append(createdSessions, accumulator.Session)
 	}
-	savedOnly := model.Feature.SavedChatOnly() || feature.SavedChatOnly() || model.FormatOption != 0
 	deleteLevel := thinkingLevel
 	if deleteLevel == 0 && len(model.ThinkingLevels) > 0 {
 		deleteLevel = model.ThinkingLevels[0]
@@ -1015,7 +1104,8 @@ func runGenerationWithClient(
 			continue
 		}
 		if !conversations.isTemporary(snapshot.CID) {
-			if snapshot.CID == existingCID || !client.TemporaryChats() || len(bridge.Definitions) == 0 && !savedOnly {
+			// 编程/多轮会话保留网页对话；只有无状态单轮请求才标记为临时对话以便稍后清理
+			if snapshot.CID == existingCID || !client.TemporaryChats() || requestIsStickySession(ctx) {
 				continue
 			}
 		}
@@ -1023,9 +1113,6 @@ func runGenerationWithClient(
 			snapshot.ModelMode = model.Mode
 		}
 		conversations.markTemporaryChat(snapshot, accountID, model.Variant, deleteLevel)
-	}
-	if filterThoughtEcho {
-		echoFilter.finish(accumulator.candidate(0))
 	}
 	if (cutter != nil && cutter.matched != "" || limit != nil && limit.hit) && errors.Is(err, context.Canceled) && ctx.Err() == nil {
 		err = nil
@@ -1155,6 +1242,7 @@ func runGenerationWithClient(
 	}
 	if continueSession.Load() && !client.Guest() {
 		result.ConversationID = accumulator.Session.CID
+		conversations.markRequest(result.ConversationID)
 	}
 	if cutter != nil {
 		result.StopSequence = cutter.matched

@@ -260,9 +260,12 @@ GET    /v1/models
 ```
 
 - **Responses**: stored in `data/requests.db` for 30 days by default and can be retrieved, have their input items listed, and be deleted; `store: false` skips storage. `background: true` returns `queued` immediately for later polling or cancellation
-- **Continuation**:
-  - By default every request starts a new web conversation with the full conversation: Responses `previous_response_id` fills in the earlier turns from the stored response chain and returns 404 when that response is not stored; `conversation` fills them in from the responses stored under that ID and starts a new conversation when none are stored; the other continuation fields (`previous_response_id` and conversation IDs on Chat, Anthropic and Gemini, and the `X-Conversation-ID` header) return 400
-  - With `GEMINI_CONTINUE_SESSION=true` (experimental), multi-turn conversations continue the web conversation of the previous turn, send only the new messages and return the conversation ID: `previous_response_id` and conversation IDs keep working across service restarts within `SESSION_TTL`, and clients that resend the full history continue the same web conversation when the history matches the previous answer
+- **Automatic conversation affinity and continuation** (`GEMINI_CONTINUE_SESSION=true`, the default):
+  - The gateway classifies requests automatically: single-turn API calls without history, tools, explicit thinking or session identifiers are scheduled round-robin and keep a short-lived in-memory snapshot so the next turn can become sticky
+  - Requests with tools, multi-turn history, explicit conversation IDs or explicit thinking stay on one account and continue the previous web conversation with only the new message; if that account is busy or briefly cooling down the request waits up to `STICKY_WAIT_TIMEOUT` before rebuilding on another account from visible history; `previous_response_id` and conversation IDs keep working across restarts within `SESSION_TTL`
+  - When system instructions or tool definitions change, or client-side history compaction makes the full-prefix key miss, the gateway uses tool call IDs, the latest question/answer tail fingerprint or session affinity to stay on the same account and rebuild a new web conversation there instead of jumping accounts
+  - Rebuilds replay only visible user/assistant text and tool calls/results, never historical thinking, hidden CoT or thought caches; rebuild prompts are trimmed to `REBUILD_MAX_TOKENS`, and consecutive requests on the same web conversation get a small random gap controlled by `STICKY_JITTER`
+  - With `GEMINI_CONTINUE_SESSION=false` every request starts a new web conversation with the full conversation: Responses `previous_response_id` fills in the earlier turns from the stored response chain and returns 404 when that response is not stored; `conversation` fills them in from the responses stored under that ID and starts a new conversation when none are stored; the other continuation fields (`previous_response_id` and conversation IDs on Chat, Anthropic and Gemini, and the `X-Conversation-ID` header) return 400
 - **Files**: uploaded files are stored in `data/files/` and referenced from generation requests by `file_id`; `expires_after` sets the expiry by the OpenAI rules, `purpose=batch` files are deleted after 30 days by default, and when all files together exceed 4 GiB the oldest are deleted first
 - **Speech**: `/v1/audio/speech` uses the website's read-aloud feature and returns mp3, opus, wav, flac, or pcm; `voice` and `speed` have no effect
 - **Transcription and translation**: performed by the selected chat model
@@ -398,7 +401,10 @@ Use `http://127.0.0.1:8007/v1` as the OpenAI SDK base URL. Claude and Google Gen
 | Variable | Description | Default |
 | --- | --- | --- |
 | `GEMINI_SAVE_HISTORY` | Write conversations to Gemini Web history | `false` |
-| `GEMINI_CONTINUE_SESSION` | Continue multi-turn conversations in the Gemini Web conversation of the previous turn and send only the new messages (experimental) | `false` |
+| `GEMINI_CONTINUE_SESSION` | Automatic session mode: single-turn API calls rotate accounts while multi-turn/programming/tool requests stay on one account and continue the web chat; when off every request starts a new chat | `true` |
+| `STICKY_WAIT_TIMEOUT` | Maximum wait when the bound account is busy or briefly cooling down; longer cooldowns or unavailable accounts trigger a rebuild on another account | `20s` |
+| `STICKY_JITTER` | Add a random 300–1200 ms gap between consecutive requests on the same web conversation | `true` |
+| `REBUILD_MAX_TOKENS` | Token budget for a rebuild prompt; older turns and oversized history text are trimmed first, 0 disables trimming | `60000` |
 | `NONSTREAM_KEEPALIVE` | Write a newline every 10 seconds while a non-streaming request waits for its result | `true` |
 | `FAKE_STREAM` | Collect the complete result before sending a streaming response | `false` |
 | `GEMINI_AUTH_STATES` | Auth file or directory, comma-separated | `auth` |

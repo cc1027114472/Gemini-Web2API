@@ -341,6 +341,9 @@ func (instance *Instance) Serve(ctx context.Context) error {
 	adapter.SetAccountSwitchInterval(config.ParseOptionalSeconds(cfg.AccountSwitchInterval))
 	adapter.SetResponseModes(cfg.NonstreamKeepalive, cfg.FakeStream)
 	adapter.SetContinueSession(cfg.ContinueSession)
+	adapter.SetStickyWaitTimeout(cfg.StickyWaitTimeout)
+	adapter.SetStickyJitter(cfg.StickyJitter)
+	adapter.SetRebuildMaxTokens(cfg.RebuildMaxTokens)
 	settings := admin.NewSettings(envPath, cfg, func(next config.Config) {
 		config.SetModelMapping(next.ModelMapping)
 		config.SetHiddenModels(next.HiddenModels)
@@ -362,6 +365,9 @@ func (instance *Instance) Serve(ctx context.Context) error {
 		adapter.SetAccountSwitchInterval(config.ParseOptionalSeconds(next.AccountSwitchInterval))
 		adapter.SetResponseModes(next.NonstreamKeepalive, next.FakeStream)
 		adapter.SetContinueSession(next.ContinueSession)
+		adapter.SetStickyWaitTimeout(next.StickyWaitTimeout)
+		adapter.SetStickyJitter(next.StickyJitter)
+		adapter.SetRebuildMaxTokens(next.RebuildMaxTokens)
 		manager.SetSettings(accounts.Settings{
 			InitTimeout: next.InitTimeout, RetryInterval: next.AccountCooldown, Proxy: next.ProxyURL,
 			SaveHistory: next.SaveHistory, AuthDir: authDirectory, Concurrency: next.PerAccountConcurrency,
