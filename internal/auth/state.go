@@ -59,6 +59,8 @@ type Metadata struct {
 	BoundSession   *BoundSession  `json:"boundSession,omitempty"`
 	PairingRenewal string         `json:"pairingRenewal,omitempty"`
 	Disabled       bool           `json:"disabled,omitempty"`
+	CustomLabel    string         `json:"customLabel,omitempty"`
+	MaxConcurrency int            `json:"maxConcurrency,omitempty"`
 }
 
 // StorageState 是兼容 Playwright 的认证状态文件
@@ -76,9 +78,11 @@ type LoadedAccount struct {
 	OAuth        *OAuthMaterial
 	BoundSession *BoundSession
 	// Profile 为 Chrome 导入的 Profile 目录名，Cookie Header 导入时为空
-	Profile  string
-	Disabled bool
-	File     *File
+	Profile        string
+	Disabled       bool
+	CustomLabel    string
+	MaxConcurrency int
+	File           *File
 }
 
 // File 管理一个可原子写回的认证状态文件
@@ -190,6 +194,8 @@ func Inherit(path string, metadata Metadata) Metadata {
 		metadata.Proxy = cmp.Or(metadata.Proxy, previous.state.Metadata.Proxy)
 		metadata.Timezone = cmp.Or(metadata.Timezone, previous.state.Metadata.Timezone)
 		metadata.Chrome = cmp.Or(metadata.Chrome, previous.state.Metadata.Chrome)
+		metadata.CustomLabel = cmp.Or(metadata.CustomLabel, previous.state.Metadata.CustomLabel)
+		metadata.MaxConcurrency = cmp.Or(metadata.MaxConcurrency, previous.state.Metadata.MaxConcurrency)
 	}
 	return metadata
 }
@@ -237,7 +243,8 @@ func (f *File) Account() LoadedAccount {
 	return LoadedAccount{
 		ID: source.ID, ProxyURL: proxyURL, Source: source,
 		OAuth: f.state.Metadata.OAuth, BoundSession: f.state.Metadata.BoundSession,
-		Profile: f.state.Metadata.Source.Profile, Disabled: f.state.Metadata.Disabled, File: f,
+		Profile: f.state.Metadata.Source.Profile, Disabled: f.state.Metadata.Disabled,
+		CustomLabel: f.state.Metadata.CustomLabel, MaxConcurrency: f.state.Metadata.MaxConcurrency, File: f,
 	}
 }
 
@@ -281,6 +288,25 @@ func (f *File) SetTimezone(timezone string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.state.Metadata.Timezone = strings.TrimSpace(timezone)
+	return f.writeLocked()
+}
+
+// SetCustomLabel 修改账号自定义备注标签并写回
+func (f *File) SetCustomLabel(label string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.state.Metadata.CustomLabel = strings.TrimSpace(label)
+	return f.writeLocked()
+}
+
+// SetMaxConcurrency 修改单账号最大并发请求数并写回，0 表示不单独限制
+func (f *File) SetMaxConcurrency(maxConcurrency int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if maxConcurrency < 0 {
+		maxConcurrency = 0
+	}
+	f.state.Metadata.MaxConcurrency = maxConcurrency
 	return f.writeLocked()
 }
 

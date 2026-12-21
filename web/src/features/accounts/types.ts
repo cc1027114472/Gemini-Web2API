@@ -66,6 +66,8 @@ export interface Account {
   last_error_at?: string
   usage?: AccountUsage
   abuse?: AccountAbuse
+  custom_label?: string
+  max_concurrency?: number
 }
 
 // AccountUsageStatus 对应 GET /api/accounts/usage 的 accounts 项，error 为本次读取用量失败的原因

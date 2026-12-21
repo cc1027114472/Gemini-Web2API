@@ -81,6 +81,7 @@ func Mount(router *gin.Engine, deps Deps) {
 	api.GET("/status", func(c *gin.Context) { c.JSON(http.StatusOK, h.status()) })
 	api.GET("/events", h.events)
 	api.GET("/accounts", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"accounts": h.accountViews()}) })
+	api.POST("/accounts/reorder", h.reorderAccounts)
 	api.PUT("/accounts/:id", h.updateAccount)
 	api.DELETE("/accounts/:id", h.deleteAccount)
 	api.POST("/accounts/:id/verify", h.verifyAccount)

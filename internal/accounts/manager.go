@@ -246,7 +246,7 @@ func (m *Manager) launch(account auth.LoadedAccount, previous *managed, firstDon
 	account.Source.Chrome = chromeVersionFor(account.ID)
 	proxy, source := m.accountProxy(account)
 	account.ProxyURL = proxy
-	info := balancer.AccountInfo{Source: "cookie", Profile: account.Profile, Proxy: proxy, ProxySource: source}
+	info := balancer.AccountInfo{Source: "cookie", Profile: account.Profile, Proxy: proxy, ProxySource: source, CustomLabel: account.CustomLabel, MaxConcurrency: account.MaxConcurrency}
 	if account.OAuth != nil {
 		info.Source = "chrome"
 	}
@@ -675,6 +675,85 @@ func (m *Manager) SetTimezone(accountID string, timezone string) error {
 	}
 	logging.Info(accountID, "账号时区已更新", "时区", cmp.Or(timezone, "本机"))
 	return m.restart(entry.account)
+}
+
+// SetCustomLabel 修改账号自定义备注标签并写回，无需重启账号
+func (m *Manager) SetCustomLabel(accountID string, label string) error {
+	label = strings.TrimSpace(label)
+	m.mu.Lock()
+	entry := m.accounts[accountID]
+	m.mu.Unlock()
+	if entry == nil {
+		return fmt.Errorf("账号 %q 不存在", accountID)
+	}
+	if err := entry.account.File.SetCustomLabel(label); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	if cur := m.accounts[accountID]; cur != nil {
+		cur.account.CustomLabel = label
+	}
+	m.mu.Unlock()
+	m.pool.SetCustomLabel(accountID, label)
+	logging.Info(accountID, "账号标签已更新", "标签", label)
+	return nil
+}
+
+// SetMaxConcurrency 修改单账号最大并发请求数并写回，0 表示不单独限制
+func (m *Manager) SetMaxConcurrency(accountID string, maxConcurrency int) error {
+	if maxConcurrency < 0 {
+		maxConcurrency = 0
+	}
+	m.mu.Lock()
+	entry := m.accounts[accountID]
+	m.mu.Unlock()
+	if entry == nil {
+		return fmt.Errorf("账号 %q 不存在", accountID)
+	}
+	if err := entry.account.File.SetMaxConcurrency(maxConcurrency); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	if cur := m.accounts[accountID]; cur != nil {
+		cur.account.MaxConcurrency = maxConcurrency
+	}
+	m.mu.Unlock()
+	m.pool.SetMaxConcurrency(accountID, maxConcurrency)
+	logging.Info(accountID, "账号最大并发已更新", "上限", maxConcurrency)
+	return nil
+}
+
+// Reorder 按给定账号 ID 顺序重排账号列表与账号池
+func (m *Manager) Reorder(ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	m.mu.Lock()
+	known := make(map[string]struct{}, len(m.order))
+	for _, id := range m.order {
+		known[id] = struct{}{}
+	}
+	reordered := make([]string, 0, len(m.order))
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		if _, ok := known[id]; !ok {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		reordered = append(reordered, id)
+		seen[id] = struct{}{}
+	}
+	for _, id := range m.order {
+		if _, ok := seen[id]; !ok {
+			reordered = append(reordered, id)
+		}
+	}
+	m.order = reordered
+	m.mu.Unlock()
+	m.pool.Reorder(reordered)
+	return nil
 }
 
 // TemporaryClient 以停用账号当前的认证状态新建并初始化一个不进入账号池的客户端，账号保持停用

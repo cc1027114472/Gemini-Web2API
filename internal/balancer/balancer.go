@@ -44,6 +44,10 @@ type AccountInfo struct {
 	ProxySource string
 	// Path 为认证状态文件路径
 	Path string
+	// CustomLabel 为用户自定义备注标签
+	CustomLabel string
+	// MaxConcurrency 为单账号最大并发请求数，0 表示不单独限制
+	MaxConcurrency int
 }
 
 type cooldown struct {
@@ -103,6 +107,8 @@ type AccountStatus struct {
 	LastError        string            `json:"last_error,omitempty"`
 	LastErrorAt      *time.Time        `json:"last_error_at,omitempty"`
 	Usage            *gemini.UsageInfo `json:"usage,omitempty"`
+	CustomLabel      string            `json:"custom_label,omitempty"`
+	MaxConcurrency   int               `json:"max_concurrency,omitempty"`
 }
 
 // PoolStatus 汇总账号池状态
@@ -432,6 +438,57 @@ func (p *AccountPool) SetInfo(accountID string, info AccountInfo) {
 	if entry := p.entry(accountID); entry != nil {
 		entry.Info = info
 	}
+}
+
+// SetCustomLabel 更新账号自定义标签，不重启账号
+func (p *AccountPool) SetCustomLabel(accountID, label string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if entry := p.entry(accountID); entry != nil {
+		entry.Info.CustomLabel = label
+		p.notifyLocked()
+	}
+}
+
+// SetMaxConcurrency 更新单账号最大并发请求数，0 表示不限制
+func (p *AccountPool) SetMaxConcurrency(accountID string, maxConcurrency int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if entry := p.entry(accountID); entry != nil {
+		entry.Info.MaxConcurrency = maxConcurrency
+		p.notifyLocked()
+	}
+}
+
+// Reorder 按给定账号 ID 顺序重排账号池，未包含的账号保持原有相对顺序
+func (p *AccountPool) Reorder(ids []string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(ids) == 0 || len(p.entries) == 0 {
+		return
+	}
+	byID := make(map[string]*accountEntry, len(p.entries))
+	for _, entry := range p.entries {
+		byID[entry.AccountID] = entry
+	}
+	reordered := make([]*accountEntry, 0, len(p.entries))
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		if entry, ok := byID[id]; ok {
+			reordered = append(reordered, entry)
+			seen[id] = struct{}{}
+		}
+	}
+	for _, entry := range p.entries {
+		if _, ok := seen[entry.AccountID]; !ok {
+			reordered = append(reordered, entry)
+		}
+	}
+	p.entries = reordered
+	p.notifyLocked()
 }
 
 // Remove 删除账号并解除其会话绑定
@@ -1279,6 +1336,7 @@ func (e *accountEntry) status(now time.Time) AccountStatus {
 		AccountID: e.AccountID, State: e.State, Enabled: e.State != StateDisabled, Source: e.Info.Source, Profile: e.Info.Profile,
 		Proxy: proxypool.Redact(e.Info.Proxy), ProxySource: e.Info.ProxySource, Models: []string{}, ConsecutiveFails: e.ConsecutiveFails, LastError: e.LastError,
 		LastUsed: timePointer(e.LastUsed), ReadyAt: timePointer(e.ReadyAt), LastErrorAt: timePointer(e.LastErrorAt),
+		CustomLabel: e.Info.CustomLabel, MaxConcurrency: e.Info.MaxConcurrency,
 	}
 	switch e.Info.ProxySource {
 	case "fixed":
@@ -1315,7 +1373,7 @@ func (e *accountEntry) status(now time.Time) AccountStatus {
 
 // schedulable 报告账号此刻能否接收目标模型的请求
 func (p *AccountPool) schedulable(e *accountEntry, now time.Time, modelID string) bool {
-	return e.Client != nil && e.State == StateReady && p.blockedUntil(e, now, modelID).IsZero() && e.supportsModel(modelID)
+	return e.Client != nil && e.State == StateReady && p.blockedUntil(e, now, modelID).IsZero() && e.supportsModel(modelID) && (e.Info.MaxConcurrency <= 0 || e.Client.Pending() < e.Info.MaxConcurrency)
 }
 
 // blockedUntil 返回账号或目标模型冷却的结束时间，账号已读取的用量有用满的窗口且该模型不是访客会话也提供的模型时不早于窗口重置时间，没有冷却时为零值；调用方持有 p.mu

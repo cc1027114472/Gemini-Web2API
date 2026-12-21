@@ -131,17 +131,38 @@ export type AccountAction =
   | { kind: 'verify' }
   | { kind: 'enabled'; enabled: boolean }
   | { kind: 'proxy'; proxy: string; current: string }
+  | { kind: 'usage' }
+  | { kind: 'label'; label: string }
+  | { kind: 'maxConcurrency'; maxConcurrency: number }
 
-// runAccountAction 向服务端发送单个账号的启停、重新连接或设置代理请求，代理未变化时直接返回
+// runAccountAction 向服务端发送单个账号的操作请求
 export function runAccountAction(id: string, action: AccountAction) {
   const path = '/api/accounts/' + encodeURIComponent(id)
   if (action.kind === 'verify') return api(path + '/verify', { method: 'POST' })
+  if (action.kind === 'usage') return api(path + '/usage', { method: 'POST' })
+  if (action.kind === 'label') return api(path, { method: 'PUT', json: { custom_label: action.label } })
+  if (action.kind === 'maxConcurrency') {
+    return api(path, { method: 'PUT', json: { max_concurrency: action.maxConcurrency } })
+  }
   if (action.kind === 'proxy') {
     return action.proxy === action.current
       ? Promise.resolve()
       : api(path, { method: 'PUT', json: { proxy: action.proxy } })
   }
   return api(path, { method: 'PUT', json: { enabled: action.enabled } })
+}
+
+// reorderAccounts 按给定账号 ID 顺序重排账号列表
+export function reorderAccounts(accountIds: string[]) {
+  return api<{ accounts: Account[] }>('/api/accounts/reorder', {
+    method: 'POST',
+    json: { account_ids: accountIds },
+  })
+}
+
+// exportAccountState 导出单个账号的认证状态 JSON
+export function exportAccountState(id: string) {
+  return api<unknown>('/api/accounts/' + encodeURIComponent(id) + '/storage-state')
 }
 
 // useClearCooldown 清除账号的冷却，scope 为模型 ID 或表示账号级冷却的 *

@@ -139,9 +139,11 @@ func (h *handler) updateAccount(c *gin.Context) {
 		return
 	}
 	var input struct {
-		Enabled  *bool   `json:"enabled"`
-		Proxy    *string `json:"proxy"`
-		Timezone *string `json:"timezone"`
+		Enabled        *bool   `json:"enabled"`
+		Proxy          *string `json:"proxy"`
+		Timezone       *string `json:"timezone"`
+		CustomLabel    *string `json:"custom_label"`
+		MaxConcurrency *int    `json:"max_concurrency"`
 	}
 	if !bindJSON(c, &input) {
 		return
@@ -153,10 +155,30 @@ func (h *handler) updateAccount(c *gin.Context) {
 	if err == nil && input.Timezone != nil {
 		err = h.Accounts.SetTimezone(id, strings.TrimSpace(*input.Timezone))
 	}
+	if err == nil && input.CustomLabel != nil {
+		err = h.Accounts.SetCustomLabel(id, *input.CustomLabel)
+	}
+	if err == nil && input.MaxConcurrency != nil {
+		err = h.Accounts.SetMaxConcurrency(id, *input.MaxConcurrency)
+	}
 	if err == nil && input.Enabled != nil {
 		err = h.Accounts.SetEnabled(id, *input.Enabled)
 	}
 	h.respondAccount(c, id, err)
+}
+
+func (h *handler) reorderAccounts(c *gin.Context) {
+	var input struct {
+		AccountIDs []string `json:"account_ids"`
+	}
+	if !bindJSON(c, &input) {
+		return
+	}
+	if err := h.Accounts.Reorder(input.AccountIDs); err != nil {
+		writeError(c, http.StatusBadRequest, "account_operation_failed", err.Error())
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"accounts": h.accountViews()})
 }
 
 // updateAccountCookie 用粘贴的新 Cookie 就地更新指定账号的登录凭据，按原账号邮箱在多账号 Cookie 中核对会话并沿用原代理与停用状态
