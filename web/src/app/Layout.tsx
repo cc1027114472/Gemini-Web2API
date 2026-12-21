@@ -51,9 +51,51 @@ interface NavItem {
   end?: boolean
 }
 
-// navClass 是导航项的外观：悬停与选中为浅灰圆角底，选中项左缘为 4×16 品牌蓝竖条
+// navClass 是窄屏抽屉导航项的外观：悬停与选中为浅灰圆角底，选中项左缘为 4×16 品牌蓝竖条
 const navClass =
   'relative flex h-control items-center gap-3 rounded-sm pr-2 pl-[42px] text-base text-foreground hover:bg-nav-active active:bg-nav-pressed aria-[current=page]:bg-nav-active aria-[current=page]:before:absolute aria-[current=page]:before:top-1/2 aria-[current=page]:before:left-0 aria-[current=page]:before:h-4 aria-[current=page]:before:w-1 aria-[current=page]:before:-translate-y-1/2 aria-[current=page]:before:rounded-full aria-[current=page]:before:bg-primary'
+
+// topPillClass 是桌面端顶部居中胶囊导航项的外观：选中态为高对比反色胶囊
+const topPillClass =
+  'relative flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-medium whitespace-nowrap text-foreground-muted transition-[color,background-color,box-shadow] hover:bg-hover hover:text-foreground aria-[current=page]:bg-foreground aria-[current=page]:text-surface aria-[current=page]:shadow-sm'
+
+// TopNavPill 渲染顶部居中胶囊中的单个导航项
+function TopNavPill({ item, dot = false }: { item: NavItem; dot?: boolean }) {
+  const location = useLocation()
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const schedulePrefetch = () => {
+    clearTimeout(timer.current)
+    timer.current = setTimeout(() => {
+      prefetchRoute(item.to)
+    }, prefetchDelayMs)
+  }
+  const cancelPrefetch = () => {
+    clearTimeout(timer.current)
+  }
+  useEffect(
+    () => () => {
+      clearTimeout(timer.current)
+    },
+    [],
+  )
+  return (
+    <Tooltip label={item.label}>
+      <NavLink
+        to={lastLocation(item.to, item.end ?? false, location)}
+        end={item.end ?? false}
+        className={topPillClass}
+        onPointerEnter={schedulePrefetch}
+        onPointerLeave={cancelPrefetch}
+        onFocus={schedulePrefetch}
+        onBlur={cancelPrefetch}
+      >
+        <item.icon size={16} aria-hidden className="shrink-0" />
+        <span className="hidden 2xl:inline">{item.label}</span>
+        {dot && <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-primary" />}
+      </NavLink>
+    </Tooltip>
+  )
+}
 
 // NavRow 渲染一个导航项，回到该项时恢复上次的查询参数，悬停或聚焦 150 ms 后预加载页面代码，文字截断时悬停显示全文
 function NavRow({
@@ -404,6 +446,27 @@ export function Layout() {
     },
   ]
   const offline = connection.phase === 'waiting' || connection.phase === 'retrying'
+  const topNavItems: { item: NavItem; dot?: boolean }[] = [
+    { item: { to: '/', label: m.overview, icon: LayoutDashboard, end: true } },
+    { item: { to: '/accounts', label: m.accounts, icon: Users } },
+    { item: { to: '/connect', label: m.connect, icon: Cable } },
+    { item: { to: '/models', label: m.models, icon: Boxes } },
+    { item: { to: '/playground', label: m.playground, icon: MessageSquare } },
+    { item: { to: '/usage', label: m.usage, icon: ChartColumn } },
+    { item: { to: '/requests', label: m.requests, icon: SquareActivity } },
+    { item: { to: '/logs', label: m.logs, icon: ScrollText } },
+    { item: { to: '/settings', label: m.settings, icon: Settings }, dot: settingsDirty },
+  ]
+  const topNav = (
+    <nav
+      aria-label={m.navLabel}
+      className="hidden items-center gap-1 rounded-full bg-muted p-1 no-drag lg:flex"
+    >
+      {topNavItems.map(({ item, dot }) => (
+        <TopNavPill key={item.to} item={item} dot={Boolean(dot)} />
+      ))}
+    </nav>
+  )
   const sidebar = (
     <>
       {offline && <OfflineCard connection={connection} />}
@@ -440,6 +503,7 @@ export function Layout() {
         {m.skipToContent}
       </a>
       <Header
+        nav={topNav}
         onMenu={() => {
           setDrawer(location.pathname)
         }}
@@ -453,27 +517,32 @@ export function Layout() {
       >
         {sidebar}
       </MobileNavDrawer>
-      <div className="flex min-h-0 flex-1">
-        <aside className="hidden w-sidebar shrink-0 flex-col lg:flex">{sidebar}</aside>
-        <main
-          id="main"
-          tabIndex={-1}
-          className="relative min-w-0 flex-1 [scrollbar-gutter:stable_both-edges] overflow-y-auto rounded-tl-panel border-t border-l border-panel-edge bg-panel focus:outline-none"
-        >
-          <ListenNotice />
-          {offline && (
-            <p
-              role="status"
-              className="sticky top-0 z-sticky bg-warning-soft px-6 py-2 text-sm text-warning-text lg:hidden"
+      <main
+        id="main"
+        tabIndex={-1}
+        className="relative min-h-0 min-w-0 flex-1 [scrollbar-gutter:stable_both-edges] overflow-y-auto bg-background focus:outline-none"
+      >
+        <ListenNotice />
+        {offline && (
+          <div
+            role="status"
+            className="sticky top-0 z-sticky flex items-center justify-center gap-3 border-b border-offline-border bg-offline px-6 py-2 text-sm text-white"
+          >
+            <span>{m.offlineReason}</span>
+            <button
+              type="button"
+              disabled={connection.phase === 'retrying'}
+              onClick={connection.reconnect}
+              className="rounded-full border border-white/60 px-2.5 py-0.5 text-xs hover:bg-white/15 disabled:opacity-60"
             >
-              {m.offlineReason}
-            </p>
-          )}
-          <PageBody fullWidth={location.pathname === '/logs'}>
-            <Outlet />
-          </PageBody>
-        </main>
-      </div>
+              {connection.phase === 'retrying' ? m.reconnecting : m.offlineTitle}
+            </button>
+          </div>
+        )}
+        <PageBody fullWidth={location.pathname === '/logs'}>
+          <Outlet />
+        </PageBody>
+      </main>
     </div>
   )
 }

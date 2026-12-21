@@ -158,8 +158,16 @@ function WindowControls() {
   )
 }
 
-// Header 是 48px 标题栏：左侧产品名，右侧异常提示与图标操作，桌面窗口中整条可拖动
-export function Header({ minimal = false, onMenu }: { minimal?: boolean; onMenu?: () => void }) {
+// Header 是顶部导航栏：左侧产品名，中间胶囊导航，右侧异常提示与图标操作，桌面窗口中整条可拖动
+export function Header({
+  minimal = false,
+  onMenu,
+  nav,
+}: {
+  minimal?: boolean
+  onMenu?: () => void
+  nav?: ReactNode
+}) {
   const m = useMessages(appMessages)
   const settingsText = useMessages(settingsMessages)
   const { language, setLanguage } = useI18n()
@@ -233,7 +241,7 @@ export function Header({ minimal = false, onMenu }: { minimal?: boolean; onMenu?
   return (
     <header
       className={
-        'flex h-header shrink-0 items-center gap-4 px-4 select-none ' +
+        'flex h-header shrink-0 items-center gap-3 border-b border-border bg-surface px-4 select-none ' +
         (isDesktop ? 'drag-region ' : '') +
         (nativeTitleBar ? 'pl-[84px]' : '')
       }
@@ -244,21 +252,21 @@ export function Header({ minimal = false, onMenu }: { minimal?: boolean; onMenu?
           size="icon"
           aria-label={m.navLabel}
           onClick={onMenu}
-          className="-mr-2 text-foreground no-drag enabled:hover:bg-header-hover enabled:active:bg-muted lg:hidden"
+          className="-mr-1 text-foreground no-drag enabled:hover:bg-header-hover enabled:active:bg-muted lg:hidden"
         >
           <Menu size={20} aria-hidden />
         </Button>
       )}
       <Link
         to="/"
-        className="flex min-w-0 items-center gap-2 rounded-md text-md font-semibold no-drag"
+        className="flex shrink-0 items-center gap-2 rounded-md text-md font-semibold no-drag"
       >
         <BrandMark />
         <Tooltip overflow label={m.product}>
-          <span className="truncate">{m.product}</span>
+          <span className="truncate max-xl:hidden">{m.product}</span>
         </Tooltip>
       </Link>
-      <div className="flex-1" />
+      <div className="flex min-w-0 flex-1 items-center justify-center">{nav}</div>
       {!minimal && <ServiceChip />}
       <div className="flex items-center gap-2">
         <ThemeToggle />

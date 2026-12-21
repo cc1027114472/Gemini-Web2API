@@ -94,10 +94,11 @@ export function AccountCard({
   return (
     <div
       className={
-        'flex flex-col gap-3 rounded-lg border p-4 transition-colors ' +
+        'flex flex-col gap-3 rounded-lg border p-3.5 shadow-raised transition-[border-color,background-color,box-shadow] ' +
         (selected
-          ? 'border-primary bg-primary-soft/50'
-          : 'border-border bg-surface hover:border-border-strong')
+          ? 'border-primary bg-primary-soft/40 shadow-card-hover'
+          : 'border-border bg-surface hover:border-border-strong hover:shadow-card-hover') +
+        (!account.enabled ? ' opacity-75' : '')
       }
     >
       <div className="flex items-start gap-2">
@@ -129,7 +130,7 @@ export function AccountCard({
               </button>
             </Tooltip>
           </div>
-          <div className="mt-1 flex flex-wrap items-center gap-1">
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
             {statusTip ? (
               <Tooltip label={statusTip}>
                 <span>
@@ -141,18 +142,18 @@ export function AccountCard({
             )}
             <AbuseBadge abuse={account.abuse} />
             {account.capacity_tier === 'Tier1Cold' && (
-              <span className="inline-flex items-center gap-1 rounded-sm border border-info/30 bg-info-soft px-2 py-1 text-[11px] text-primary">
+              <span className="inline-flex items-center gap-1 rounded-full border border-info/30 bg-info-soft px-2 py-0.5 text-[11px] font-medium text-primary">
                 <Snowflake size={10} aria-hidden />
                 {m.coldProtection}
               </span>
             )}
             {forbidden && (
-              <span className="inline-flex items-center gap-1 rounded-sm border border-error/30 bg-error-soft px-2 py-1 text-[11px] font-medium text-error-text tabular-nums">
+              <span className="inline-flex items-center gap-1 rounded-full border border-error/30 bg-error-soft px-2 py-0.5 text-[11px] font-medium text-error-text tabular-nums">
                 <Lock size={10} aria-hidden />
                 403
               </span>
             )}
-            <span className="rounded-sm bg-hover px-2 py-1 text-xs text-foreground-muted">
+            <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-foreground-muted">
               {account.tier ? tierLabel(account.tier, m.tierFree) : m.none}
             </span>
             <InlineLabel value={account.custom_label} disabled={busy} onSave={onUpdateLabel} />

@@ -3,16 +3,16 @@
 @theme {
   --color-*: initial;
   --color-white: #ffffff;
-  --color-background: #f0f5f8;
+  --color-background: #fafbfc;
   --color-surface: #ffffff;
-  --color-panel: #f8fbfd;
-  --color-panel-edge: #ebeef0;
-  --color-muted: #eef1f5;
-  --color-hover: #e4e9eb;
-  --color-header-hover: #e2e7e9;
-  --color-nav-active: #e4e9eb;
-  --color-nav-pressed: #ebf0f3;
-  --color-border: #e4e5e6;
+  --color-panel: #f8fafc;
+  --color-panel-edge: #e5e7eb;
+  --color-muted: #f1f5f9;
+  --color-hover: #e5e7eb;
+  --color-header-hover: #e5e7eb;
+  --color-nav-active: #e5e7eb;
+  --color-nav-pressed: #dce1e7;
+  --color-border: #e5e7eb;
   --color-border-strong: rgb(0 0 0 / 0.2);
   --color-foreground: rgb(0 0 0 / 0.9);
   --color-foreground-muted: rgb(0 0 0 / 0.6);
@@ -59,8 +59,8 @@
 
   --font-*: initial;
   --font-sans:
-    'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Segoe UI', 'Noto Sans CJK SC',
-    system-ui, sans-serif;
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'PingFang SC', 'Microsoft YaHei UI',
+    'Noto Sans CJK SC', system-ui, sans-serif;
   --font-mono:
     'Consolas Text', Consolas, 'Cascadia Mono', ui-monospace, 'SF Mono', Menlo, monospace;
 
@@ -89,9 +89,13 @@
   --spacing-*: initial;
   --spacing-0: 0px;
   --spacing-px: 1px;
+  --spacing-0.5: 2px;
   --spacing-1: 4px;
+  --spacing-1.5: 6px;
   --spacing-2: 8px;
+  --spacing-2.5: 10px;
   --spacing-3: 12px;
+  --spacing-3.5: 14px;
   --spacing-4: 16px;
   --spacing-5: 20px;
   --spacing-6: 24px;
@@ -104,7 +108,7 @@
   --spacing-control: 36px;
   --spacing-control-lg: 40px;
   --spacing-touch: 44px;
-  --spacing-header: 48px;
+  --spacing-header: 56px;
   --spacing-action: 96px;
 
   --container-*: initial;
@@ -123,10 +127,13 @@
   --radius-panel: 6px;
   --radius-md: 8px;
   --radius-lg: 12px;
+  --radius-xl: 14px;
   --radius-full: 9999px;
 
   --shadow-*: initial;
-  --shadow-raised: 0 2px 8px 0 rgb(0 0 0 / 0.03);
+  --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+  --shadow-raised: 0 1px 3px 0 rgb(0 0 0 / 0.06), 0 1px 2px -1px rgb(0 0 0 / 0.04);
+  --shadow-card-hover: 0 6px 18px -4px rgb(0 0 0 / 0.08), 0 2px 6px -2px rgb(0 0 0 / 0.04);
   --shadow-popover: 0 6px 16px 0 rgb(0 0 0 / 0.12);
   --shadow-modal: 0 9px 30px 0 rgb(0 0 0 / 0.16);
 
@@ -241,16 +248,16 @@
 /* 深色配色：与浅色同名的设计 token，由根元素 data-theme 切换 */
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --color-background: #111316;
-  --color-surface: #1b1d21;
-  --color-panel: #16181b;
-  --color-panel-edge: #26292e;
-  --color-muted: #24272c;
-  --color-hover: #2b2f35;
-  --color-header-hover: #262a2f;
-  --color-nav-active: #2b2f35;
-  --color-nav-pressed: #23262b;
-  --color-border: #2c3036;
+  --color-background: #1d232a;
+  --color-surface: #242b33;
+  --color-panel: #191e24;
+  --color-panel-edge: #2c3540;
+  --color-muted: #2a323c;
+  --color-hover: #323b46;
+  --color-header-hover: #2e3742;
+  --color-nav-active: #323b46;
+  --color-nav-pressed: #272f38;
+  --color-border: #333c48;
   --color-border-strong: rgb(255 255 255 / 0.22);
   --color-foreground: rgb(255 255 255 / 0.9);
   --color-foreground-muted: rgb(255 255 255 / 0.62);
@@ -288,7 +295,9 @@
   --color-switch-off: #24272c;
   --color-switch-border: #80858c;
   --color-switch-knob: #b4b8be;
-  --shadow-raised: 0 2px 8px 0 rgb(0 0 0 / 0.3);
+  --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.25);
+  --shadow-raised: 0 2px 6px 0 rgb(0 0 0 / 0.28);
+  --shadow-card-hover: 0 8px 22px -4px rgb(0 0 0 / 0.45);
   --shadow-popover: 0 6px 16px 0 rgb(0 0 0 / 0.5);
   --shadow-modal: 0 9px 30px 0 rgb(0 0 0 / 0.6);
 }

@@ -1,7 +1,7 @@
 import { cva } from 'class-variance-authority'
 
 // fillVariants 按语气给进度填充上色
-const fillVariants = cva('h-full rounded-full', {
+const fillVariants = cva('h-full rounded-full transition-[width] duration-(--duration-base)', {
   variants: {
     tone: { info: 'bg-primary', warning: 'bg-warning', error: 'bg-error' },
   },

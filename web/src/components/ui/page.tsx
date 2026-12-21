@@ -25,12 +25,12 @@ export function PageHeader({
   )
 }
 
-// Card 是白色分组卡片：1px 边框、8px 圆角、无阴影，卡片内不再嵌套卡片
+// Card 是白色分组卡片：1px 边框、12px 圆角与柔和阴影，卡片内不再嵌套卡片
 export function Card({ className, children }: { className?: string; children: ReactNode }) {
   return (
     <section
       className={twMerge(
-        'min-w-0 overflow-hidden rounded-md border border-border bg-surface',
+        'min-w-0 overflow-hidden rounded-lg border border-border bg-surface shadow-raised',
         className,
       )}
     >
