@@ -140,7 +140,8 @@ export function runAccountAction(id: string, action: AccountAction) {
   const path = '/api/accounts/' + encodeURIComponent(id)
   if (action.kind === 'verify') return api(path + '/verify', { method: 'POST' })
   if (action.kind === 'usage') return api(path + '/usage', { method: 'POST' })
-  if (action.kind === 'label') return api(path, { method: 'PUT', json: { custom_label: action.label } })
+  if (action.kind === 'label')
+    return api(path, { method: 'PUT', json: { custom_label: action.label } })
   if (action.kind === 'maxConcurrency') {
     return api(path, { method: 'PUT', json: { max_concurrency: action.maxConcurrency } })
   }

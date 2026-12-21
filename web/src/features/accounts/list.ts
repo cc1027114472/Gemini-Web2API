@@ -14,15 +14,7 @@ export const tierFilters: TierFilter[] = ['all', 'pro', 'ultra', 'plus', 'free']
 
 // SortKey 是账号列表可排序的列或预设排序维度
 export type SortKey =
-  | 'default'
-  | 'health'
-  | 'quota'
-  | 'account'
-  | 'state'
-  | 'tier'
-  | 'models'
-  | 'window5h'
-  | 'lastUsed'
+  'default' | 'health' | 'quota' | 'account' | 'state' | 'tier' | 'models' | 'window5h' | 'lastUsed'
 
 // sortKeys 是全部可排序的列或预设排序维度
 export const sortKeys: SortKey[] = [

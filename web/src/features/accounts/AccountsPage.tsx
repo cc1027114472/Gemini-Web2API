@@ -127,7 +127,7 @@ function activeCooldown(
 }
 
 function isForbidden(account: Account): boolean {
-  return Boolean(account.forbidden || account.abuse?.restricted)
+  return Boolean(account.forbidden) || Boolean(account.abuse?.restricted)
 }
 
 function normalizedTier(account: Account): 'pro' | 'ultra' | 'plus' | 'free' {
@@ -139,11 +139,11 @@ function normalizedTier(account: Account): 'pro' | 'ultra' | 'plus' | 'free' {
 function tierBadgeClass(tier: 'pro' | 'ultra' | 'plus' | 'free'): string {
   switch (tier) {
     case 'ultra':
-      return 'bg-purple-600/15 text-purple-700 border-purple-500/30 dark:text-purple-300'
+      return 'bg-plan-ultra/10 text-plan-ultra border-plan-ultra/30'
     case 'pro':
-      return 'bg-blue-600/15 text-blue-700 border-blue-500/30 dark:text-blue-300'
+      return 'bg-plan-pro/10 text-plan-pro border-plan-pro/30'
     case 'plus':
-      return 'bg-amber-600/15 text-amber-700 border-amber-500/30 dark:text-amber-300'
+      return 'bg-plan-plus/10 text-plan-plus border-plan-plus/30'
     default:
       return 'bg-hover text-foreground-muted border-border'
   }
@@ -362,7 +362,8 @@ export function AccountsPage() {
   const selected = rows.filter((account) => selection.has(account.account_id))
   const visibleSelected = visible.filter((account) => selection.has(account.account_id))
   const running = batch.isPending ? batch.variables.action : undefined
-  const canReorder = query.sort === 'default' && !query.desc && !query.q && !query.state && query.tier === 'all'
+  const canReorder =
+    query.sort === 'default' && !query.desc && !query.q && !query.state && query.tier === 'all'
 
   const update = (change: Partial<typeof query>) => {
     setParams(accountQueryParams({ ...query, page: 1, ...change }), { replace: true })
@@ -503,7 +504,7 @@ export function AccountsPage() {
         <Card>
           {selected.length === 0 ? (
             <div className="flex min-h-[60px] flex-wrap items-center gap-2 border-b border-border px-5 py-3">
-              <div className="flex flex-wrap items-center gap-1 rounded-md border border-border bg-surface p-0.5">
+              <div className="flex flex-wrap items-center gap-1 rounded-md border border-border bg-surface p-1">
                 {tierTabs.map((tab) => {
                   const active = query.tier === tab.value
                   return (
@@ -511,7 +512,7 @@ export function AccountsPage() {
                       key={tab.value}
                       type="button"
                       className={
-                        'inline-flex items-center gap-1.5 rounded-sm px-2.5 py-1 text-xs font-medium transition-colors ' +
+                        'inline-flex items-center gap-1 rounded-sm px-2 py-1 text-xs font-medium transition-colors ' +
                         (active
                           ? 'bg-primary-soft text-primary'
                           : 'text-foreground-muted hover:bg-hover hover:text-foreground')
@@ -568,10 +569,10 @@ export function AccountsPage() {
                     { value: 'lastUsed', label: m.lastUsed },
                   ]}
                 />
-                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 py-1 text-xs text-foreground-muted select-none hover:text-foreground">
+                <label className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border bg-surface px-2 py-1 text-xs text-foreground-muted select-none hover:text-foreground">
                   <input
                     type="checkbox"
-                    className="size-3.5 accent-primary"
+                    className="size-4 accent-primary"
                     checked={showAllQuotas}
                     onChange={(event) => {
                       handleShowQuotas(event.target.checked)
@@ -579,13 +580,13 @@ export function AccountsPage() {
                   />
                   <span>{m.showAllQuotas}</span>
                 </label>
-                <div className="inline-flex items-center rounded-md border border-border bg-surface p-0.5">
+                <div className="inline-flex items-center rounded-md border border-border bg-surface p-1">
                   <Tooltip label={m.viewList}>
                     <button
                       type="button"
                       aria-label={m.viewList}
                       className={
-                        'inline-flex size-7 items-center justify-center rounded-sm transition-colors ' +
+                        'inline-flex size-8 items-center justify-center rounded-sm transition-colors ' +
                         (viewMode === 'list'
                           ? 'bg-primary-soft text-primary'
                           : 'text-foreground-muted hover:bg-hover hover:text-foreground')
@@ -602,7 +603,7 @@ export function AccountsPage() {
                       type="button"
                       aria-label={m.viewGrid}
                       className={
-                        'inline-flex size-7 items-center justify-center rounded-sm transition-colors ' +
+                        'inline-flex size-8 items-center justify-center rounded-sm transition-colors ' +
                         (viewMode === 'grid'
                           ? 'bg-primary-soft text-primary'
                           : 'text-foreground-muted hover:bg-hover hover:text-foreground')
@@ -836,7 +837,9 @@ export function AccountsPage() {
                     const is403 = isForbidden(account)
                     const showPermissionBanner = is403
                     const proxyDisabled = account.proxy_disabled ?? !account.enabled
-                    const rowIndex = rows.findIndex((item) => item.account_id === account.account_id)
+                    const rowIndex = rows.findIndex(
+                      (item) => item.account_id === account.account_id,
+                    )
                     return (
                       <tr
                         key={account.account_id}
@@ -859,8 +862,8 @@ export function AccountsPage() {
                           />
                         </Td>
                         <Td className="min-w-[260px]">
-                          <div className="flex flex-col gap-1.5">
-                            <div className="flex items-center gap-1.5">
+                          <div className="flex flex-col gap-1">
+                            <div className="flex items-center gap-1">
                               <Tooltip overflow label={label}>
                                 <Link
                                   to={'/accounts/' + encodeURIComponent(account.account_id)}
@@ -871,30 +874,30 @@ export function AccountsPage() {
                               </Tooltip>
                               <CopyEmailButton value={label} />
                             </div>
-                            <div className="flex flex-wrap items-center gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1">
                               <Tooltip overflow label={account.proxy}>
-                                <span className="inline-flex max-w-[160px] items-center rounded-sm border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[11px] text-emerald-700 dark:text-emerald-300">
+                                <span className="inline-flex max-w-[160px] items-center rounded-sm border border-success/30 bg-success-soft px-2 py-1 font-mono text-[11px] text-success-text">
                                   <span className="truncate">
                                     <ProxyValue account={account} />
                                   </span>
                                 </span>
                               </Tooltip>
                               {proxyDisabled && (
-                                <span className="inline-flex items-center gap-1 rounded-sm border border-rose-500/30 bg-rose-500/10 px-1.5 py-0.5 text-[11px] text-rose-700 dark:text-rose-300">
+                                <span className="inline-flex items-center gap-1 rounded-sm border border-error/30 bg-error-soft px-2 py-1 text-[11px] text-error-text">
                                   <Ban size={10} aria-hidden />
                                   {m.proxyDisabled}
                                 </span>
                               )}
                               {account.capacity_tier === 'Tier1Cold' && (
                                 <Tooltip label={m.coldProtection}>
-                                  <span className="inline-flex items-center gap-1 rounded-sm border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[11px] text-sky-700 dark:text-sky-300">
+                                  <span className="inline-flex items-center gap-1 rounded-sm border border-info/30 bg-info-soft px-2 py-1 text-[11px] text-primary">
                                     <Snowflake size={10} aria-hidden />
                                     {m.coldProtection}
                                   </span>
                                 </Tooltip>
                               )}
                               {is403 && (
-                                <span className="inline-flex items-center gap-1 rounded-sm border border-rose-500/30 bg-rose-500/10 px-1.5 py-0.5 text-[11px] font-medium text-rose-700 tabular-nums dark:text-rose-300">
+                                <span className="inline-flex items-center gap-1 rounded-sm border border-error/30 bg-error-soft px-2 py-1 text-[11px] font-medium text-error-text tabular-nums">
                                   <Lock size={10} aria-hidden />
                                   403
                                 </span>
@@ -902,7 +905,9 @@ export function AccountsPage() {
                               {statusTip ? (
                                 <Tooltip label={statusTip}>
                                   <span>
-                                    <Badge tone={stateTone(account.state)}>{sm[account.state]}</Badge>
+                                    <Badge tone={stateTone(account.state)}>
+                                      {sm[account.state]}
+                                    </Badge>
                                   </span>
                                 </Tooltip>
                               ) : (
@@ -911,7 +916,7 @@ export function AccountsPage() {
                               <AbuseBadge abuse={account.abuse} />
                               <span
                                 className={
-                                  'inline-flex items-center rounded-sm border px-1.5 py-0.5 text-[11px] font-medium uppercase ' +
+                                  'inline-flex items-center rounded-sm border px-2 py-1 text-[11px] font-medium uppercase ' +
                                   tierBadgeClass(tierKey)
                                 }
                               >
@@ -923,8 +928,8 @@ export function AccountsPage() {
                         </Td>
                         <Td className="min-w-[240px]">
                           {showPermissionBanner ? (
-                            <div className="flex items-center justify-between gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-800 dark:text-amber-200">
-                              <span className="flex min-w-0 items-center gap-1.5 truncate">
+                            <div className="flex items-center justify-between gap-2 rounded-md border border-warning/30 bg-warning-soft px-3 py-2 text-xs text-warning-text">
+                              <span className="flex min-w-0 items-center gap-1 truncate">
                                 <Lock size={12} className="shrink-0" aria-hidden />
                                 <span className="truncate">{m.noPermissionSkipped}</span>
                               </span>
@@ -943,7 +948,7 @@ export function AccountsPage() {
                               {account.models.length} {m.models}
                             </span>
                           ) : account.usage?.current || account.usage?.weekly ? (
-                            <div className="flex w-[220px] flex-col gap-1.5">
+                            <div className="flex w-[220px] flex-col gap-1">
                               {(
                                 [
                                   [m.window5h, account.usage.current],
@@ -986,7 +991,7 @@ export function AccountsPage() {
                         <Td className="text-right whitespace-nowrap">
                           <RowInlineConcurrency account={account} />
                         </Td>
-                        <Td className="whitespace-nowrap text-xs text-foreground-muted tabular-nums">
+                        <Td className="text-xs whitespace-nowrap text-foreground-muted tabular-nums">
                           {account.last_used
                             ? formatDateTime(new Date(account.last_used), now, language)
                             : m.never}
@@ -1098,13 +1103,15 @@ export function AccountsPage() {
                 {reasonTarget.email ?? reasonTarget.account_id}
               </div>
               {reasonTarget.abuse?.restricted && (
-                <div className="rounded-md border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-700 dark:text-rose-300">
+                <div className="rounded-md border border-error/30 bg-error-soft p-3 text-xs text-error-text">
                   {m.abuseDetail}
-                  {reasonTarget.abuse.code ? ` (${fill(m.abuseCode, { code: reasonTarget.abuse.code })})` : ''}
+                  {reasonTarget.abuse.code
+                    ? ` (${fill(m.abuseCode, { code: reasonTarget.abuse.code })})`
+                    : ''}
                 </div>
               )}
               {reasonTarget.forbidden_reason && (
-                <div className="rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-200">
+                <div className="rounded-md border border-warning/30 bg-warning-soft p-3 text-xs text-warning-text">
                   {serverText(reasonTarget.forbidden_reason)}
                 </div>
               )}
@@ -1134,8 +1141,7 @@ function RowInlineLabel({ account }: { account: Account }) {
   const app = useMessages(appMessages)
   const client = useQueryClient()
   const mutation = useMutation({
-    mutationFn: (label: string) =>
-      runAccountAction(account.account_id, { kind: 'label', label }),
+    mutationFn: (label: string) => runAccountAction(account.account_id, { kind: 'label', label }),
     onSuccess: () => {
       toast({ tone: 'success', title: m.labelSaved })
     },
@@ -1363,7 +1369,7 @@ function RowActions({
   const running = action.isPending ? action.variables : undefined
   const elapsed = useElapsed(running === 'verify')
   return (
-    <span className="inline-flex items-center gap-0.5">
+    <span className="inline-flex items-center gap-1">
       {elapsed >= 1 && (
         <span role="status" className="mr-1 text-xs text-foreground-muted tabular-nums">
           {elapsed}s

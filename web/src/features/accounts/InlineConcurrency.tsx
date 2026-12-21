@@ -1,5 +1,5 @@
 import { Check, X } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { accountsMessages } from '@/features/accounts/messages'
 import { useMessages } from '@/lib/i18n'
@@ -17,6 +17,11 @@ export function InlineConcurrency({
   const m = useMessages(accountsMessages)
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(value > 0 ? String(value) : '')
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    if (editing) inputRef.current?.focus()
+  }, [editing])
 
   const start = () => {
     if (disabled) return
@@ -45,11 +50,11 @@ export function InlineConcurrency({
           type="number"
           min={0}
           max={99}
+          ref={inputRef}
           value={draft}
-          autoFocus
           placeholder="0"
           aria-label={m.maxConcurrency}
-          className="h-6 w-14 rounded-sm border border-border bg-surface px-1.5 text-right text-xs text-foreground tabular-nums outline-none focus:border-primary"
+          className="h-6 w-16 rounded-sm border border-border bg-surface px-2 text-right text-xs text-foreground tabular-nums outline-none focus:border-primary"
           onChange={(event) => {
             setDraft(event.target.value)
           }}
@@ -88,7 +93,7 @@ export function InlineConcurrency({
       type="button"
       disabled={disabled}
       title={m.maxConcurrency}
-      className="inline-flex items-center rounded-sm px-1.5 py-0.5 text-xs text-foreground-muted tabular-nums transition-colors hover:bg-hover hover:text-foreground disabled:opacity-50"
+      className="inline-flex items-center rounded-sm px-2 py-1 text-xs text-foreground-muted tabular-nums transition-colors hover:bg-hover hover:text-foreground disabled:opacity-50"
       onClick={start}
     >
       {value > 0 ? String(value) : m.maxConcurrencyUnlimited}

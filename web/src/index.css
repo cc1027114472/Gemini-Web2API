@@ -42,6 +42,9 @@
   --color-error-soft: #fdecea;
   --color-info: #3a7bfc;
   --color-info-soft: #def0ff;
+  --color-plan-pro: #2563eb;
+  --color-plan-ultra: #7c3aed;
+  --color-plan-plus: #d97706;
   --color-selection: rgb(58 123 252 / 0.2);
   --color-scrollbar: #c7ced6;
   --color-control-edge: #ebebeb;

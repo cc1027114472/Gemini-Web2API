@@ -1,5 +1,5 @@
 import { Check, Tag, X } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { accountsMessages } from '@/features/accounts/messages'
 import { useMessages } from '@/lib/i18n'
@@ -17,6 +17,11 @@ export function InlineLabel({
   const m = useMessages(accountsMessages)
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(value ?? '')
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    if (editing) inputRef.current?.focus()
+  }, [editing])
 
   const start = () => {
     if (disabled) return
@@ -42,12 +47,12 @@ export function InlineLabel({
       <span className="inline-flex items-center gap-1">
         <input
           type="text"
+          ref={inputRef}
           value={draft}
-          autoFocus
           maxLength={48}
           placeholder={m.labelPlaceholder}
           aria-label={m.label}
-          className="h-6 w-28 rounded-sm border border-border bg-surface px-1.5 text-xs text-foreground outline-none focus:border-primary"
+          className="h-6 w-[120px] rounded-sm border border-border bg-surface px-2 text-xs text-foreground outline-none focus:border-primary"
           onChange={(event) => {
             setDraft(event.target.value)
           }}
@@ -87,13 +92,13 @@ export function InlineLabel({
       disabled={disabled}
       title={m.labelPlaceholder}
       className={
-        'inline-flex max-w-[140px] items-center gap-1 rounded-sm px-1.5 py-0.5 text-xs transition-colors hover:bg-hover disabled:opacity-50 ' +
+        'inline-flex max-w-[140px] items-center gap-1 rounded-sm px-2 py-1 text-xs transition-colors hover:bg-hover disabled:opacity-50 ' +
         (value ? 'bg-primary-soft text-primary' : 'text-foreground-muted')
       }
       onClick={start}
     >
       <Tag size={11} className="shrink-0" aria-hidden />
-      <span className="truncate">{value || m.labelPlaceholder}</span>
+      <span className="truncate">{value?.trim() ? value : m.labelPlaceholder}</span>
     </button>
   )
 }

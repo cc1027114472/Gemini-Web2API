@@ -79,6 +79,7 @@ export function AccountCard({
   const { language } = useI18n()
   const [copied, setCopied] = useState(false)
   const label = account.email ?? account.account_id
+  const forbidden = Boolean(account.forbidden) || Boolean(account.abuse?.restricted)
 
   const handleCopy = () => {
     void navigator.clipboard.writeText(label).then(() => {
@@ -99,7 +100,7 @@ export function AccountCard({
           : 'border-border bg-surface hover:border-border-strong')
       }
     >
-      <div className="flex items-start gap-2.5">
+      <div className="flex items-start gap-2">
         <input
           type="checkbox"
           className="mt-1 size-4 shrink-0 accent-primary"
@@ -108,7 +109,7 @@ export function AccountCard({
           onChange={onToggleSelect}
         />
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1">
             <Tooltip overflow label={label}>
               <Link
                 to={'/accounts/' + encodeURIComponent(account.account_id)}
@@ -128,7 +129,7 @@ export function AccountCard({
               </button>
             </Tooltip>
           </div>
-          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+          <div className="mt-1 flex flex-wrap items-center gap-1">
             {statusTip ? (
               <Tooltip label={statusTip}>
                 <span>
@@ -140,18 +141,18 @@ export function AccountCard({
             )}
             <AbuseBadge abuse={account.abuse} />
             {account.capacity_tier === 'Tier1Cold' && (
-              <span className="inline-flex items-center gap-1 rounded-sm border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[11px] text-sky-700 dark:text-sky-300">
+              <span className="inline-flex items-center gap-1 rounded-sm border border-info/30 bg-info-soft px-2 py-1 text-[11px] text-primary">
                 <Snowflake size={10} aria-hidden />
                 {m.coldProtection}
               </span>
             )}
-            {Boolean(account.forbidden || account.abuse?.restricted) && (
-              <span className="inline-flex items-center gap-1 rounded-sm border border-rose-500/30 bg-rose-500/10 px-1.5 py-0.5 text-[11px] font-medium text-rose-700 tabular-nums dark:text-rose-300">
+            {forbidden && (
+              <span className="inline-flex items-center gap-1 rounded-sm border border-error/30 bg-error-soft px-2 py-1 text-[11px] font-medium text-error-text tabular-nums">
                 <Lock size={10} aria-hidden />
                 403
               </span>
             )}
-            <span className="rounded-sm bg-hover px-1.5 py-0.5 text-xs text-foreground-muted">
+            <span className="rounded-sm bg-hover px-2 py-1 text-xs text-foreground-muted">
               {account.tier ? tierLabel(account.tier, m.tierFree) : m.none}
             </span>
             <InlineLabel value={account.custom_label} disabled={busy} onSave={onUpdateLabel} />
@@ -159,7 +160,7 @@ export function AccountCard({
         </div>
       </div>
 
-      <div className="flex flex-col gap-1.5 border-y border-border/60 py-2.5 text-xs">
+      <div className="flex flex-col gap-1 border-y border-border/60 py-2 text-xs">
         {account.usage?.current || account.usage?.weekly ? (
           (
             [
@@ -212,8 +213,8 @@ export function AccountCard({
         </div>
       </div>
 
-      <div className="flex items-center justify-between gap-1 pt-0.5">
-        <div className="flex items-center gap-0.5">
+      <div className="flex items-center justify-between gap-1 pt-1">
+        <div className="flex items-center gap-1">
           {canReorder && (
             <>
               <Tooltip label={m.moveUp}>
@@ -245,14 +246,14 @@ export function AccountCard({
             </>
           )}
         </div>
-        <div className="flex items-center gap-0.5">
+        <div className="flex items-center gap-1">
           <Tooltip label={m.refreshUsage}>
             <Button
               size="icon"
               variant="ghost"
               aria-label={m.refreshUsage}
               loading={refreshing}
-              disabled={busy || !account.enabled || Boolean(account.forbidden || account.abuse?.restricted)}
+              disabled={busy || !account.enabled || forbidden}
               onClick={onRefreshUsage}
             >
               <RefreshCw size={14} aria-hidden />
@@ -279,7 +280,11 @@ export function AccountCard({
               disabled={busy}
               onClick={onToggleEnabled}
             >
-              {account.enabled ? <PowerOff size={14} aria-hidden /> : <Power size={14} aria-hidden />}
+              {account.enabled ? (
+                <PowerOff size={14} aria-hidden />
+              ) : (
+                <Power size={14} aria-hidden />
+              )}
             </Button>
           </Tooltip>
           <Tooltip label={account.enabled ? m.verifyHint : m.verifyDisabled}>
