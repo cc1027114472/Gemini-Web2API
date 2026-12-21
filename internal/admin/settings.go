@@ -45,32 +45,35 @@ func (s *Settings) APIKey() string {
 
 // ServiceConfig 是管理端设置页的配置视图
 type ServiceConfig struct {
-	ProxyAPIKey      string   `json:"proxy_api_key"`
-	Proxy            string   `json:"proxy"`
-	SaveHistory      bool     `json:"save_history"`
-	ContinueSession  bool     `json:"continue_session"`
-	Keepalive        bool     `json:"nonstream_keepalive"`
-	FakeStream       bool     `json:"fake_stream"`
-	ModelMapping     string   `json:"model_mapping"`
-	HiddenModels     string   `json:"hidden_models"`
-	AccountCooldown  string   `json:"account_cooldown"`
-	SessionTTL       string   `json:"session_ttl"`
-	InitTimeout      string   `json:"init_timeout"`
-	LogLevel         string   `json:"log_level"`
-	RequestBodyLog   bool     `json:"request_body_log"`
-	LogFile          bool     `json:"log_file"`
-	LogMaxTotalMB    int      `json:"log_max_total_mb"`
-	Concurrency      int      `json:"per_account_concurrency"`
-	RoutingStrategy  string   `json:"routing_strategy"`
-	AdminAuthEnabled bool     `json:"admin_auth_enabled"`
-	AdminUsername    string   `json:"admin_username"`
-	AdminPasswordSet bool     `json:"admin_password_set"`
-	ListenAddr       string   `json:"listen_addr"`
-	AuthStates       string   `json:"auth_states"`
-	LogFormat        string   `json:"log_format"`
-	ActiveListenAddr string   `json:"active_listen_addr"`
-	RestartRequired  bool     `json:"restart_required"`
-	RestartFields    []string `json:"restart_fields"`
+	ProxyAPIKey       string   `json:"proxy_api_key"`
+	Proxy             string   `json:"proxy"`
+	SaveHistory       bool     `json:"save_history"`
+	ContinueSession   bool     `json:"continue_session"`
+	StickyWaitTimeout string   `json:"sticky_wait_timeout"`
+	StickyJitter      bool     `json:"sticky_jitter"`
+	RebuildMaxTokens  int      `json:"rebuild_max_tokens"`
+	Keepalive         bool     `json:"nonstream_keepalive"`
+	FakeStream        bool     `json:"fake_stream"`
+	ModelMapping      string   `json:"model_mapping"`
+	HiddenModels      string   `json:"hidden_models"`
+	AccountCooldown   string   `json:"account_cooldown"`
+	SessionTTL        string   `json:"session_ttl"`
+	InitTimeout       string   `json:"init_timeout"`
+	LogLevel          string   `json:"log_level"`
+	RequestBodyLog    bool     `json:"request_body_log"`
+	LogFile           bool     `json:"log_file"`
+	LogMaxTotalMB     int      `json:"log_max_total_mb"`
+	Concurrency       int      `json:"per_account_concurrency"`
+	RoutingStrategy   string   `json:"routing_strategy"`
+	AdminAuthEnabled  bool     `json:"admin_auth_enabled"`
+	AdminUsername     string   `json:"admin_username"`
+	AdminPasswordSet  bool     `json:"admin_password_set"`
+	ListenAddr        string   `json:"listen_addr"`
+	AuthStates        string   `json:"auth_states"`
+	LogFormat         string   `json:"log_format"`
+	ActiveListenAddr  string   `json:"active_listen_addr"`
+	RestartRequired   bool     `json:"restart_required"`
+	RestartFields     []string `json:"restart_fields"`
 
 	APIKeyAccounts        string `json:"api_key_accounts"`
 	AccountOrder          string `json:"account_order"`
@@ -93,6 +96,9 @@ type ConfigUpdate struct {
 	Proxy                 *string `json:"proxy"`
 	SaveHistory           *bool   `json:"save_history"`
 	ContinueSession       *bool   `json:"continue_session"`
+	StickyWaitTimeout     *string `json:"sticky_wait_timeout"`
+	StickyJitter          *bool   `json:"sticky_jitter"`
+	RebuildMaxTokens      *int    `json:"rebuild_max_tokens"`
 	Keepalive             *bool   `json:"nonstream_keepalive"`
 	FakeStream            *bool   `json:"fake_stream"`
 	ModelMapping          *string `json:"model_mapping"`
@@ -130,6 +136,7 @@ func (s *Settings) View() ServiceConfig {
 	cfg := s.current
 	view := ServiceConfig{
 		ProxyAPIKey: cfg.ProxyAPIKey, Proxy: cfg.ProxyURL, SaveHistory: cfg.SaveHistory, ContinueSession: cfg.ContinueSession,
+		StickyWaitTimeout: shortDuration(cfg.StickyWaitTimeout), StickyJitter: cfg.StickyJitter, RebuildMaxTokens: cfg.RebuildMaxTokens,
 		Keepalive: cfg.NonstreamKeepalive, FakeStream: cfg.FakeStream,
 		ModelMapping: config.FormatModelMapping(cfg.ModelMapping), HiddenModels: config.FormatHiddenModels(cfg.HiddenModels), AccountCooldown: shortDuration(cfg.AccountCooldown),
 		SessionTTL: shortDuration(cfg.SessionTTL), InitTimeout: shortDuration(cfg.InitTimeout), LogLevel: cfg.LogLevel,
@@ -242,6 +249,9 @@ func (s *Settings) Update(update ConfigUpdate) error {
 	}
 	setBool(update.SaveHistory, "GEMINI_SAVE_HISTORY", &next.SaveHistory)
 	setBool(update.ContinueSession, "GEMINI_CONTINUE_SESSION", &next.ContinueSession)
+	setDuration(update.StickyWaitTimeout, "STICKY_WAIT_TIMEOUT", &next.StickyWaitTimeout)
+	setBool(update.StickyJitter, "STICKY_JITTER", &next.StickyJitter)
+	setNumber(update.RebuildMaxTokens, "REBUILD_MAX_TOKENS", &next.RebuildMaxTokens)
 	setBool(update.Keepalive, "NONSTREAM_KEEPALIVE", &next.NonstreamKeepalive)
 	setBool(update.FakeStream, "FAKE_STREAM", &next.FakeStream)
 	if update.ModelMapping != nil {

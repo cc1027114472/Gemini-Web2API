@@ -48,6 +48,16 @@ export interface RequestInfo {
   id: string
   response_id?: string
   conversation_id?: string
+  session_mode?: string
+  session_basis?: string
+  session_wait_ms?: number
+  session_wait_timed_out?: boolean
+  session_rebuilt?: boolean
+  session_rebuild_count?: number
+  session_rebuild_reason?: string
+  session_account_switched?: boolean
+  session_retry_count?: number
+  session_trimmed_tokens?: number
   state: RequestState
   protocol?: RequestProtocol
   method: string

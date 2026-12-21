@@ -98,9 +98,20 @@ type RequestInfo struct {
 	Usage               *Usage    `json:"usage,omitempty"`
 	Error               string    `json:"error,omitempty"`
 	FailureSource       string    `json:"failure_source,omitempty"`
-	Attempts            []Attempt `json:"attempts,omitempty"`
-	UpstreamBytes       int64     `json:"upstream_bytes,omitempty"`
-	Heartbeats          int       `json:"heartbeats,omitempty"`
+	// 会话路由诊断：模式、判定依据、绑定等待、重建与换号情况
+	SessionMode          string    `json:"session_mode,omitempty"`
+	SessionBasis         string    `json:"session_basis,omitempty"`
+	SessionWaitMS        int64     `json:"session_wait_ms,omitempty"`
+	SessionWaitTimedOut  bool      `json:"session_wait_timed_out,omitempty"`
+	SessionRebuilt       bool      `json:"session_rebuilt,omitempty"`
+	SessionRebuildCount  int       `json:"session_rebuild_count,omitempty"`
+	SessionRebuildReason string    `json:"session_rebuild_reason,omitempty"`
+	SessionSwitched      bool      `json:"session_account_switched,omitempty"`
+	SessionRetryCount    int       `json:"session_retry_count,omitempty"`
+	SessionTrimmedTokens int       `json:"session_trimmed_tokens,omitempty"`
+	Attempts             []Attempt `json:"attempts,omitempty"`
+	UpstreamBytes        int64     `json:"upstream_bytes,omitempty"`
+	Heartbeats           int       `json:"heartbeats,omitempty"`
 }
 
 // Request 跟踪一次公开 API 请求从进入服务到结束的全部阶段
@@ -553,6 +564,71 @@ func (u Usage) plus(input int, reasoning int, reply int) Usage {
 	u.OutputTokens += reasoning + reply
 	u.TotalTokens += input + reasoning + reply
 	return u
+}
+
+// SetSessionRoute 记录自动会话的路由模式与判定依据
+func (r *Request) SetSessionRoute(mode string, basis string) {
+	if r = r.self(); r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.info.SessionMode, r.info.SessionBasis = mode, basis
+	r.mu.Unlock()
+}
+
+// AddSessionWait 记录绑定账号等待耗时与是否因等待超时换号
+func (r *Request) AddSessionWait(milliseconds int64, timedOut bool) {
+	if r = r.self(); r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.info.SessionWaitMS += max(0, milliseconds)
+	r.info.SessionWaitTimedOut = r.info.SessionWaitTimedOut || timedOut
+	r.mu.Unlock()
+}
+
+// AddSessionRebuild 记录一次网页会话重建及原因
+func (r *Request) AddSessionRebuild(reason string) {
+	if r = r.self(); r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.info.SessionRebuilt = true
+	r.info.SessionRebuildCount++
+	if reason != "" {
+		r.info.SessionRebuildReason = reason
+	}
+	r.mu.Unlock()
+}
+
+// AddSessionRetry 记录一次原账号内重试
+func (r *Request) AddSessionRetry() {
+	if r = r.self(); r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.info.SessionRetryCount++
+	r.mu.Unlock()
+}
+
+// MarkSessionSwitched 记录请求最终尝试过换号
+func (r *Request) MarkSessionSwitched() {
+	if r = r.self(); r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.info.SessionSwitched = true
+	r.mu.Unlock()
+}
+
+// AddSessionTrimmed 记录重建时裁剪掉的 token 数
+func (r *Request) AddSessionTrimmed(tokens int) {
+	if r = r.self(); r == nil || tokens <= 0 {
+		return
+	}
+	r.mu.Lock()
+	r.info.SessionTrimmedTokens += tokens
+	r.mu.Unlock()
 }
 
 // SetResult 记录上游实际模型、会话与结束原因

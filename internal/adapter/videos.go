@@ -405,7 +405,7 @@ func continueOpenAIVideo(c *gin.Context, pool *balancer.AccountPool, store *requ
 		writeOpenAIError(c, upstreamStatus(err), openAIUpstreamCode(err), err.Error())
 		return
 	}
-	conversations.put(gemini.NewConversationStateFrom(session.Snapshot), session.Account, 0, source.ID)
+	conversations.put(gemini.NewConversationStateFrom(session.Snapshot), session.Account, 0, object.Model, source.ID)
 	pool.BindSession(source.ID, session.Account)
 	startOpenAIVideo(c, pool, store, videoJob{model: object.Model, prompt: prompt, size: object.Size, session: source.ID, instruction: instruction}, remixedFrom)
 }

@@ -46,6 +46,8 @@ type conversationEntry struct {
 	accountID     string
 	contextTokens int
 	expiresAt     time.Time
+	model         string
+	lastUsed      time.Time
 }
 
 type conversationLock struct {
@@ -90,6 +92,7 @@ func (r *conversationRegistry) get(key string) (*gemini.ConversationState, strin
 		return nil, "", 0, false
 	}
 	entry.expiresAt = time.Now().Add(r.ttl)
+	entry.lastUsed = time.Now()
 	r.states[key] = entry
 	return gemini.NewConversationStateFrom(entry.snapshot), entry.accountID, entry.contextTokens, true
 }
@@ -102,12 +105,12 @@ func (r *conversationRegistry) isLatest(snapshot gemini.ConversationSnapshot) bo
 	return !ok || latest.snapshot.RCID == snapshot.RCID
 }
 
-func (r *conversationRegistry) put(state *gemini.ConversationState, accountID string, contextTokens int, keys ...string) {
+func (r *conversationRegistry) put(state *gemini.ConversationState, accountID string, contextTokens int, model string, keys ...string) {
 	r.mu.Lock()
 	now := time.Now()
 	r.cleanupLocked(now)
 	entry := conversationEntry{
-		snapshot: state.Snapshot(), accountID: accountID, contextTokens: contextTokens, expiresAt: now.Add(r.ttl),
+		snapshot: state.Snapshot(), accountID: accountID, contextTokens: contextTokens, expiresAt: now.Add(r.ttl), model: model, lastUsed: now,
 	}
 	for _, key := range keys {
 		if key != "" {
@@ -125,7 +128,7 @@ func (r *conversationRegistry) put(state *gemini.ConversationState, accountID st
 		if key != "" {
 			sessions = append(sessions, requestdb.StoredSession{
 				Key: key, CID: entry.snapshot.CID, RID: entry.snapshot.RID, RCID: entry.snapshot.RCID, Token: entry.snapshot.Token,
-				ModelMode: entry.snapshot.ModelMode, Turns: entry.snapshot.Turns, Account: accountID, ContextTokens: contextTokens, ExpiresAt: entry.expiresAt,
+				ModelMode: entry.snapshot.ModelMode, Turns: entry.snapshot.Turns, Account: accountID, ContextTokens: contextTokens, ExpiresAt: entry.expiresAt, Model: model,
 			})
 		}
 	}
@@ -366,6 +369,7 @@ func configureSessionStore(pool *balancer.AccountPool, store *requestdb.Store) {
 				CID: session.CID, RID: session.RID, RCID: session.RCID, Token: session.Token, ModelMode: session.ModelMode, Turns: session.Turns,
 			},
 			accountID: session.Account, contextTokens: session.ContextTokens, expiresAt: session.ExpiresAt,
+			model: session.Model, lastUsed: time.Now(),
 		}
 	}
 	conversations.mu.Unlock()

@@ -15,6 +15,7 @@ import (
 	"github.com/Mag1cFall/Gemini-Web2API/internal/claude"
 	"github.com/Mag1cFall/Gemini-Web2API/internal/gemini"
 	"github.com/Mag1cFall/Gemini-Web2API/internal/logging"
+	"github.com/Mag1cFall/Gemini-Web2API/internal/tokencount"
 	"github.com/gin-gonic/gin"
 )
 
@@ -103,7 +104,7 @@ func ClaudeMessagesHandler(pool *balancer.AccountPool) gin.HandlerFunc {
 			}
 		}
 		explicitThinking := request.Thinking != nil && !strings.EqualFold(request.Thinking.Type, "disabled")
-		ctx = withStickySession(ctx, autoStickySession(sessionKey, requestHasFullHistory(ctx), len(bridge.Definitions) > 0, explicitThinking))
+		ctx = withAutoSession(ctx, sessionKey, requestHasFullHistory(ctx), len(bridge.Definitions) > 0, explicitThinking)
 		c.Request = c.Request.WithContext(ctx)
 
 		if request.Stream {
@@ -450,7 +451,10 @@ func buildClaudePrompt(c *gin.Context, client *gemini.Client, request claude.Cla
 	}
 	if !continuation && requestHasFullHistory(c.Request.Context()) {
 		if budget := rebuildTokenBudget(); budget > 0 {
+			before := tokencount.Content(renderTranscript(turns, suffix))
 			turns = limitRebuildTurns(turns, suffix, budget)
+			after := tokencount.Content(renderTranscript(turns, suffix))
+			logging.FromContext(c.Request.Context()).AddSessionTrimmed(before - after)
 		}
 	}
 	prompt, files := transcriptPrompt(turns, suffix, files)

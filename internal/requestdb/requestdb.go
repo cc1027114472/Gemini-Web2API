@@ -75,7 +75,11 @@ CREATE TABLE IF NOT EXISTS requests (
  status INTEGER NOT NULL, state TEXT NOT NULL, duration_ms INTEGER NOT NULL, first_event_ms INTEGER NOT NULL, queue_ms INTEGER NOT NULL,
  input_tokens INTEGER NOT NULL, reasoning_tokens INTEGER NOT NULL, reply_tokens INTEGER NOT NULL,
  total_tokens INTEGER NOT NULL, tool_calls INTEGER NOT NULL, error TEXT NOT NULL, attempts TEXT NOT NULL,
- thinking TEXT NOT NULL DEFAULT '', api_key TEXT NOT NULL DEFAULT '', failure_source TEXT NOT NULL DEFAULT '');
+ thinking TEXT NOT NULL DEFAULT '', api_key TEXT NOT NULL DEFAULT '', failure_source TEXT NOT NULL DEFAULT '',
+ session_mode TEXT NOT NULL DEFAULT '', session_basis TEXT NOT NULL DEFAULT '', session_wait_ms INTEGER NOT NULL DEFAULT 0,
+ session_wait_timed_out INTEGER NOT NULL DEFAULT 0, session_rebuilt INTEGER NOT NULL DEFAULT 0, session_rebuild_count INTEGER NOT NULL DEFAULT 0,
+ session_rebuild_reason TEXT NOT NULL DEFAULT '', session_account_switched INTEGER NOT NULL DEFAULT 0,
+ session_retry_count INTEGER NOT NULL DEFAULT 0, session_trimmed_tokens INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS requests_time ON requests(time);
 CREATE INDEX IF NOT EXISTS requests_model_time ON requests(model, time);
 CREATE INDEX IF NOT EXISTS requests_account_time ON requests(account, time);
@@ -102,7 +106,8 @@ CREATE TABLE IF NOT EXISTS videos (
 CREATE INDEX IF NOT EXISTS videos_created ON videos(created_at);
 CREATE TABLE IF NOT EXISTS sessions (
  key TEXT PRIMARY KEY, cid TEXT NOT NULL, rid TEXT NOT NULL, rcid TEXT NOT NULL, token TEXT NOT NULL,
- model_mode INTEGER NOT NULL, turns INTEGER NOT NULL, account TEXT NOT NULL, context_tokens INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+ model_mode INTEGER NOT NULL, turns INTEGER NOT NULL, account TEXT NOT NULL, context_tokens INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+ model TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS sessions_expires ON sessions(expires_at);
 CREATE TABLE IF NOT EXISTS cooldowns (
  account TEXT NOT NULL, model TEXT NOT NULL, until INTEGER NOT NULL, reason TEXT NOT NULL, PRIMARY KEY (account, model));
@@ -429,10 +434,12 @@ func (store *Store) write(batch []write) (err error) {
 				return err
 			}
 			usage := usageOf(info)
-			result, err := tx.Exec(`INSERT OR IGNORE INTO requests (id,time,protocol,path,model,provider_model,response_id,account,status,state,duration_ms,first_event_ms,queue_ms,input_tokens,reasoning_tokens,reply_tokens,total_tokens,tool_calls,error,attempts,thinking,api_key,failure_source) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			result, err := tx.Exec(`INSERT OR IGNORE INTO requests (id,time,protocol,path,model,provider_model,response_id,account,status,state,duration_ms,first_event_ms,queue_ms,input_tokens,reasoning_tokens,reply_tokens,total_tokens,tool_calls,error,attempts,thinking,api_key,failure_source,session_mode,session_basis,session_wait_ms,session_wait_timed_out,session_rebuilt,session_rebuild_count,session_rebuild_reason,session_account_switched,session_retry_count,session_trimmed_tokens) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 				info.ID, finishedAt(info).UnixMilli(), info.Protocol, info.Path, info.Model, info.ProviderModel, info.ResponseID,
 				info.Account, info.Status, info.State, info.DurationMS, info.FirstEventMS, info.QueueMS,
-				usage.InputTokens, usage.ReasoningTokens, usage.ReplyTokens, usage.TotalTokens, info.ToolCalls, info.Error, string(encoded), info.Thinking, info.APIKey, info.FailureSource)
+				usage.InputTokens, usage.ReasoningTokens, usage.ReplyTokens, usage.TotalTokens, info.ToolCalls, info.Error, string(encoded), info.Thinking, info.APIKey, info.FailureSource,
+				info.SessionMode, info.SessionBasis, info.SessionWaitMS, boolInt(info.SessionWaitTimedOut), boolInt(info.SessionRebuilt), info.SessionRebuildCount,
+				info.SessionRebuildReason, boolInt(info.SessionSwitched), info.SessionRetryCount, info.SessionTrimmedTokens)
 			if err != nil {
 				return err
 			}
@@ -494,6 +501,14 @@ func (store *Store) write(batch []write) (err error) {
 		}
 	}
 	return tx.Commit()
+}
+
+// boolInt 把布尔值写成 SQLite 的 0 或 1
+func boolInt(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
 }
 
 // mergeRollup 把本批记录累加到汇总表中已有的同键汇总

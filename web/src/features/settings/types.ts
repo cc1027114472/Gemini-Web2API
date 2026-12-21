@@ -4,6 +4,9 @@ export interface ServiceConfig {
   proxy: string
   save_history: boolean
   continue_session: boolean
+  sticky_wait_timeout: string
+  sticky_jitter: boolean
+  rebuild_max_tokens: number
   nonstream_keepalive: boolean
   fake_stream: boolean
   model_mapping: string
@@ -62,6 +65,9 @@ export const editableKeys = [
   'proxy',
   'save_history',
   'continue_session',
+  'sticky_wait_timeout',
+  'sticky_jitter',
+  'rebuild_max_tokens',
   'nonstream_keepalive',
   'fake_stream',
   'model_mapping',

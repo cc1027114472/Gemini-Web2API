@@ -18,6 +18,7 @@ type StoredSession struct {
 	Account       string
 	ContextTokens int
 	ExpiresAt     time.Time
+	Model         string
 }
 
 // SaveSessions 排队写入或替换会话，与同一提交窗口内的账本记录合并为一个事务，不等待落盘
@@ -27,11 +28,11 @@ func (store *Store) SaveSessions(sessions []StoredSession) {
 
 // saveSession 在事务中写入或替换一个会话
 func saveSession(tx *sql.Tx, session StoredSession) error {
-	_, err := tx.Exec(`INSERT INTO sessions(key,cid,rid,rcid,token,model_mode,turns,account,context_tokens,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?)
+	_, err := tx.Exec(`INSERT INTO sessions(key,cid,rid,rcid,token,model_mode,turns,account,context_tokens,expires_at,model) VALUES(?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(key) DO UPDATE SET cid=excluded.cid, rid=excluded.rid, rcid=excluded.rcid, token=excluded.token, model_mode=excluded.model_mode,
-turns=excluded.turns, account=excluded.account, context_tokens=excluded.context_tokens, expires_at=excluded.expires_at`,
+turns=excluded.turns, account=excluded.account, context_tokens=excluded.context_tokens, expires_at=excluded.expires_at, model=excluded.model`,
 		session.Key, session.CID, session.RID, session.RCID, session.Token, session.ModelMode, session.Turns, session.Account,
-		session.ContextTokens, session.ExpiresAt.UnixMilli())
+		session.ContextTokens, session.ExpiresAt.UnixMilli(), session.Model)
 	return err
 }
 
@@ -41,7 +42,7 @@ func (store *Store) Sessions(ctx context.Context, now time.Time) ([]StoredSessio
 	if err := store.PruneSessions(ctx, now); err != nil {
 		return nil, err
 	}
-	rows, err := store.reads.QueryContext(ctx, `SELECT key,cid,rid,rcid,token,model_mode,turns,account,context_tokens,expires_at FROM sessions`)
+	rows, err := store.reads.QueryContext(ctx, `SELECT key,cid,rid,rcid,token,model_mode,turns,account,context_tokens,expires_at,model FROM sessions`)
 	if err != nil {
 		return nil, err
 	}
@@ -51,13 +52,31 @@ func (store *Store) Sessions(ctx context.Context, now time.Time) ([]StoredSessio
 		var session StoredSession
 		var expires int64
 		if err := rows.Scan(&session.Key, &session.CID, &session.RID, &session.RCID, &session.Token, &session.ModelMode, &session.Turns,
-			&session.Account, &session.ContextTokens, &expires); err != nil {
+			&session.Account, &session.ContextTokens, &expires, &session.Model); err != nil {
 			return nil, err
 		}
 		session.ExpiresAt = time.UnixMilli(expires)
 		sessions = append(sessions, session)
 	}
 	return sessions, rows.Err()
+}
+
+// DeleteSessions 删除指定会话键的持久化记录，用于管理端手动释放会话
+func (store *Store) DeleteSessions(ctx context.Context, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	placeholders := ""
+	args := make([]any, 0, len(keys))
+	for index, key := range keys {
+		if index > 0 {
+			placeholders += ","
+		}
+		placeholders += "?"
+		args = append(args, key)
+	}
+	_, err := store.db.ExecContext(ctx, `DELETE FROM sessions WHERE key IN (`+placeholders+`)`, args...)
+	return err
 }
 
 // PruneSessions 删除到期时间早于 now 的会话

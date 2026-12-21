@@ -42,6 +42,16 @@ export const settingsMessages = defineMessages({
     continueSession: '自动会话锁定（推荐）',
     continueSessionHint:
       '开启后自动判断：单轮 API 请求按轮询选号，编程与多轮会话锁定原账号并续接同一官网会话，原账号繁忙时短暂等待；关闭后每个请求新建会话',
+    stickyWaitTimeout: '绑定账号最长等待',
+    stickyWaitTimeoutHint:
+      '续接请求的绑定账号繁忙或短冷却时最多等待多久再换号重建；超时后在可用账号按完整历史重建网页会话',
+    stickyJitter: '续接随机间隔',
+    stickyJitterHint:
+      '同一网页会话的连续续接请求间隔过短时加入 300–1200ms 随机等待，避免机器式连击',
+    rebuildMaxTokens: '重建裁剪 token',
+    rebuildMaxTokensHint:
+      '换号或原号按完整历史重建网页会话时的提示词安全 token 预算，超出时整轮丢弃最旧对话；0 表示不裁剪',
+    errorDuration: '填写大于 0 的时长，例如 20s 或 2m',
     modelMapping: '模型映射',
     hiddenModels: '开放模型',
     accountCooldown: '账号冷却',
@@ -217,6 +227,16 @@ export const settingsMessages = defineMessages({
     continueSession: '自動鎖定賬號與續接會話（推薦）',
     continueSessionHint:
       '開啟後自動判斷：單輪 API 請求按輪詢選號，程式設計與多輪會話鎖定原賬號並續接同一官網對話，原賬號繁忙時短暫等待；關閉後每個請求建立新對話',
+    stickyWaitTimeout: '綁定賬號最長等待',
+    stickyWaitTimeoutHint:
+      '續接請求的綁定賬號繁忙或短冷卻時最多等待多久再換號重建；逾時後在可用賬號按完整歷史重建網頁會話',
+    stickyJitter: '續接隨機間隔',
+    stickyJitterHint:
+      '同一網頁會話的連續續接請求間隔過短時加入 300–1200ms 隨機等待，避免機器式連擊',
+    rebuildMaxTokens: '重建裁剪 token',
+    rebuildMaxTokensHint:
+      '換號或原賬號按完整歷史重建網頁會話時的提示詞安全 token 預算，超出時整輪丟棄最舊對話；0 表示不裁剪',
+    errorDuration: '填寫大於 0 的時長，例如 20s 或 2m',
     modelMapping: '模型對應',
     hiddenModels: '開放模型',
     accountCooldown: '帳號冷卻',
@@ -393,6 +413,16 @@ export const settingsMessages = defineMessages({
     continueSession: 'Automatic conversation affinity (recommended)',
     continueSessionHint:
       'When on, single-turn API calls use round-robin while multi-turn and programming conversations stay on one account and continue the same web chat, waiting briefly when that account is busy. When off, every request starts a new chat.',
+    stickyWaitTimeout: 'Max wait for bound account',
+    stickyWaitTimeoutHint:
+      'Longest a continuation waits for its bound account before switching and rebuilding from full history; timed-out requests rebuild on an available account',
+    stickyJitter: 'Continuation jitter',
+    stickyJitterHint:
+      'Adds a short 300–1200 ms random delay between rapid continuation requests on the same web chat to avoid machine-like bursts',
+    rebuildMaxTokens: 'Rebuild prompt token budget',
+    rebuildMaxTokensHint:
+      'Safe prompt token budget when switching accounts or rebuilding a web chat from full history; oldest turns are dropped whole when exceeded, and 0 disables trimming',
+    errorDuration: 'Enter a positive duration, such as 20s or 2m',
     modelMapping: 'Model mapping',
     hiddenModels: 'Visible models',
     accountCooldown: 'Account cooldown',
@@ -581,6 +611,16 @@ export const settingsMessages = defineMessages({
     continueSession: '自動アカウント固定と会話継続（推奨）',
     continueSessionHint:
       'オンにすると自動判定します：単発 API リクエストはラウンドロビンで選び、プログラミングや複数ターンの会話は同じアカウントの同じウェブチャットを継続し、混雑時は短時間待機します。オフではリクエストごとに新しいチャットを作成します',
+    stickyWaitTimeout: '固定アカウントの最大待機',
+    stickyWaitTimeoutHint:
+      '会話継続の固定アカウントが混雑または短時間クールダウン中に、切り替えて再構築するまで待つ最大時間。超過すると利用可能なアカウントで履歴全体から再構築します',
+    stickyJitter: '継続リクエストのランダム間隔',
+    stickyJitterHint:
+      '同じウェブチャットで連続する継続リクエストの間隔が短いとき、300–1200ms のランダム待機を入れて機械的な連打を避けます',
+    rebuildMaxTokens: '再構築時のプロンプト予算',
+    rebuildMaxTokensHint:
+      'アカウント切替や履歴全体からの再構築で使うプロンプトの安全 token 予算。超過時は古い会話ターンをまとめて削除し、0 で無効になります',
+    errorDuration: '20s や 2m など、0 より大きい時間を入力してください',
     modelMapping: 'モデルの対応付け',
     hiddenModels: '公開モデル',
     accountCooldown: 'アカウントのクールダウン',
@@ -766,6 +806,16 @@ export const settingsMessages = defineMessages({
     continueSession: '자동 계정 고정 및 대화 이어가기(권장)',
     continueSessionHint:
       '켜면 자동으로 판단합니다: 단일 API 요청은 라운드 로빈으로 계정을 고르고, 프로그래밍과 여러 턴 대화는 같은 계정의 같은 웹 채팅에서 이어가며 계정이 바쁠 때는 잠시 기다립니다. 끄면 요청마다 새 채팅을 만듭니다',
+    stickyWaitTimeout: '고정 계정 최대 대기',
+    stickyWaitTimeoutHint:
+      '대화 이어가기의 고정 계정이 바쁘거나 짧게 쿨다운 중일 때 전환하여 다시 구성하기까지 기다리는 최대 시간입니다. 초과하면 사용 가능한 계정에서 전체 기록으로 다시 구성합니다',
+    stickyJitter: '연속 이어가기 무작위 간격',
+    stickyJitterHint:
+      '같은 웹 채팅에서 연속 이어가기 요청 간격이 짧으면 300–1200ms 무작위 대기를 넣어 기계적인 연타를 줄입니다',
+    rebuildMaxTokens: '재구성 프롬프트 token 예산',
+    rebuildMaxTokensHint:
+      '계정 전환 또는 전체 기록에서 웹 채팅을 다시 구성할 때의 안전 token 예산입니다. 초과하면 오래된 대화 턴을 통째로 버리며 0이면 자르지 않습니다',
+    errorDuration: '20s 또는 2m처럼 0보다 큰 시간을 입력하세요',
     modelMapping: '모델 매핑',
     hiddenModels: '공개 모델',
     accountCooldown: '계정 쿨다운',
@@ -951,6 +1001,16 @@ export const settingsMessages = defineMessages({
     continueSession: 'Affinité de compte automatique (recommandé)',
     continueSessionHint:
       'Activé, les appels API à un seul tour utilisent le round-robin tandis que les conversations multi-tours et de programmation restent sur un même compte et poursuivent la même discussion web, avec une courte attente si le compte est occupé. Désactivé, chaque requête ouvre une nouvelle discussion',
+    stickyWaitTimeout: 'Attente max du compte lié',
+    stickyWaitTimeoutHint:
+      'Durée maximale d’attente du compte lié pour une continuation avant bascule et reconstruction depuis l’historique complet ; en cas de dépassement, reconstruction sur un compte disponible',
+    stickyJitter: 'Intervalle aléatoire des continuations',
+    stickyJitterHint:
+      'Ajoute un délai aléatoire de 300 à 1200 ms entre des continuations rapprochées sur une même discussion web pour éviter les rafales automatiques',
+    rebuildMaxTokens: 'Budget de tokens à la reconstruction',
+    rebuildMaxTokensHint:
+      'Budget sûr de tokens pour le prompt lors d’une bascule de compte ou d’une reconstruction depuis l’historique complet ; les tours les plus anciens sont supprimés en entier au-delà, 0 désactive la coupe',
+    errorDuration: 'Saisissez une durée positive, par exemple 20s ou 2m',
     modelMapping: 'Correspondance des modèles',
     hiddenModels: 'Modèles ouverts',
     accountCooldown: 'Pause des comptes',
@@ -1142,6 +1202,16 @@ export const settingsMessages = defineMessages({
     continueSession: 'Automatische Kontobindung und Gesprächsfortsetzung (empfohlen)',
     continueSessionHint:
       'Aktiviert: Einzelne API-Aufrufe rotieren zwischen Konten, während mehrteilige und Programmier-Gespräche beim selben Konto bleiben und denselben Web-Chat fortsetzen; ist das Konto beschäftigt, wird kurz gewartet. Deaktiviert startet jede Anfrage einen neuen Chat',
+    stickyWaitTimeout: 'Maximale Wartezeit des gebundenen Kontos',
+    stickyWaitTimeoutHint:
+      'Längste Wartezeit einer Fortsetzung auf das gebundene Konto vor dem Wechsel und Neuaufbau aus dem vollständigen Verlauf; bei Überschreitung wird auf einem verfügbaren Konto neu aufgebaut',
+    stickyJitter: 'Zufälliger Abstand bei Fortsetzungen',
+    stickyJitterHint:
+      'Fügt zwischen schnellen Fortsetzungen derselben Web-Unterhaltung eine zufällige Pause von 300–1200 ms ein, um maschinelle Serienanfragen zu vermeiden',
+    rebuildMaxTokens: 'Token-Budget für den Neuaufbau',
+    rebuildMaxTokensHint:
+      'Sicheres Prompt-Token-Budget beim Kontowechsel oder Neuaufbau aus dem vollständigen Verlauf; ältere Gesprächsrunden werden vollständig verworfen, 0 deaktiviert das Kürzen',
+    errorDuration: 'Geben Sie eine positive Dauer ein, z. B. 20s oder 2m',
     modelMapping: 'Modellzuordnung',
     hiddenModels: 'Freigegebene Modelle',
     accountCooldown: 'Konto-Sperrzeit',

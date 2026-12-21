@@ -196,7 +196,7 @@ func GeminiRouterHandler(pool *balancer.AccountPool, store *requestdb.Store) gin
 			}
 		}
 		explicitThinking := bytes.Contains(request.GenerationConfig, []byte(`"thinkingConfig"`))
-		ctx = withStickySession(ctx, autoStickySession(sessionKey, requestHasFullHistory(ctx), len(bridge.Definitions) > 0, explicitThinking))
+		ctx = withAutoSession(ctx, sessionKey, requestHasFullHistory(ctx), len(bridge.Definitions) > 0, explicitThinking)
 		c.Request = c.Request.WithContext(ctx)
 		responseID := fmt.Sprintf("resp_%d", time.Now().UnixNano())
 		streaming := method == "streamGenerateContent"
@@ -534,7 +534,10 @@ func buildGeminiPrompt(c *gin.Context, client *gemini.Client, request GeminiGene
 	}
 	if !continuation && requestHasFullHistory(c.Request.Context()) {
 		if budget := rebuildTokenBudget(); budget > 0 {
+			before := tokencount.Content(renderTranscript(turns, suffix))
 			turns = limitRebuildTurns(turns, suffix, budget)
+			after := tokencount.Content(renderTranscript(turns, suffix))
+			logging.FromContext(c.Request.Context()).AddSessionTrimmed(before - after)
 		}
 	}
 	if codeFenceRequested(c) {

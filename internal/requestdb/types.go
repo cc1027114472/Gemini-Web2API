@@ -177,6 +177,17 @@ type UsageRecord struct {
 	FailureSource   string            `json:"failure_source,omitempty"`
 	Attempts        []logging.Attempt `json:"attempts"`
 	HasBody         bool              `json:"has_body"`
+	// 会话路由诊断
+	SessionMode          string `json:"session_mode,omitempty"`
+	SessionBasis         string `json:"session_basis,omitempty"`
+	SessionWaitMS        int64  `json:"session_wait_ms,omitempty"`
+	SessionWaitTimedOut  bool   `json:"session_wait_timed_out,omitempty"`
+	SessionRebuilt       bool   `json:"session_rebuilt,omitempty"`
+	SessionRebuildCount  int    `json:"session_rebuild_count,omitempty"`
+	SessionRebuildReason string `json:"session_rebuild_reason,omitempty"`
+	SessionSwitched      bool   `json:"session_account_switched,omitempty"`
+	SessionRetryCount    int    `json:"session_retry_count,omitempty"`
+	SessionTrimmedTokens int    `json:"session_trimmed_tokens,omitempty"`
 }
 
 // UsageRecordPage 是按完成时间倒序的一页请求记录，NextCursor 为空表示没有更早的记录

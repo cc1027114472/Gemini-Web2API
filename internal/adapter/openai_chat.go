@@ -193,7 +193,7 @@ func ChatCompletionHandler(pool *balancer.AccountPool) gin.HandlerFunc {
 			}
 		}
 		explicitThinking := request.ReasoningEffort != "" || len(request.Reasoning) > 0 || request.IncludeReasoning != nil || request.ExtraBody.Google.ThinkingConfig != nil
-		ctx = withStickySession(ctx, autoStickySession(sessionKey, requestHasFullHistory(ctx), len(bridge.Definitions) > 0, explicitThinking))
+		ctx = withAutoSession(ctx, sessionKey, requestHasFullHistory(ctx), len(bridge.Definitions) > 0, explicitThinking)
 		c.Request = c.Request.WithContext(ctx)
 		policy := previousResponsePolicy(request.PreviousResponseID)
 		responseID := fmt.Sprintf("chatcmpl_%d", time.Now().UnixNano())
@@ -450,13 +450,22 @@ func buildOpenAIChatPrompt(c *gin.Context, client *gemini.Client, request ChatRe
 		return "", nil, err
 	}
 	limit := request.TruncateTo
-	if !continuation && requestHasFullHistory(c.Request.Context()) {
+	fullHistoryRebuild := !continuation && requestHasFullHistory(c.Request.Context())
+	if fullHistoryRebuild {
 		if budget := rebuildTokenBudget(); budget > 0 && (limit == 0 || budget < limit) {
 			limit = budget
 		}
 	}
 	if limit > 0 {
+		before := 0
+		if fullHistoryRebuild {
+			before = tokencount.Content(renderTranscript(turns, suffix)) + mediaTokens(slices.Concat(turnFiles...))
+		}
 		turns, turnFiles = truncateTurns(turns, turnFiles, suffix, limit)
+		if fullHistoryRebuild {
+			after := tokencount.Content(renderTranscript(turns, suffix)) + mediaTokens(slices.Concat(turnFiles...))
+			logging.FromContext(c.Request.Context()).AddSessionTrimmed(before - after)
+		}
 	}
 	prompt, files := transcriptPrompt(turns, suffix, slices.Concat(turnFiles...))
 	return prompt, files, nil

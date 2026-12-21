@@ -135,7 +135,7 @@ func ResponsesHandler(pool *balancer.AccountPool, store *requestdb.Store) gin.Ha
 				ctx = withLockedAccount(ctx, pool, toolSessionKey(callIDs), requestTailKey(turns))
 			}
 		}
-		ctx = withStickySession(ctx, autoStickySession(sessionKey, requestHasFullHistory(ctx), len(bridge.Definitions) > 0, len(request.Reasoning) > 0))
+		ctx = withAutoSession(ctx, sessionKey, requestHasFullHistory(ctx), len(bridge.Definitions) > 0, len(request.Reasoning) > 0)
 		c.Request = c.Request.WithContext(ctx)
 		rebuilt, instructionsChanged := rebuiltResponsesRequest(c.Request.Context(), store, request, conversationID)
 		if rebuilt == nil && request.PreviousResponseID != "" && sessionKey == "" {

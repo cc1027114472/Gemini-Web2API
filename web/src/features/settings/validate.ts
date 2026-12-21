@@ -16,8 +16,30 @@ export type SettingErrors = Partial<
     | 'switches'
     | 'nonNegativeInt'
     | 'positiveInt'
+    | 'duration'
   >
 >
+
+// validDuration 判断文本是否为大于 0 的 Go 时长，如 20s、2m、1m30s
+function validDuration(value: string): boolean {
+  if (value === '0') return false
+  const units: Record<string, number> = {
+    ns: 1e-9,
+    us: 1e-6,
+    µs: 1e-6,
+    ms: 1e-3,
+    s: 1,
+    m: 60,
+    h: 3600,
+  }
+  const parts = [...value.matchAll(/(\d+(?:\.\d+)?)(ms|us|µs|ns|h|m|s)/g)]
+  if (parts.length === 0 || parts.map((part) => part[0]).join('') !== value) return false
+  const seconds = parts.reduce(
+    (total, [, amount, unit]) => total + Number(amount) * (units[unit ?? ''] ?? 0),
+    0,
+  )
+  return seconds > 0
+}
 
 // validListen 判断监听地址是否为 主机:端口
 function validListen(value: string) {
@@ -97,6 +119,10 @@ export function validateSettings(
   const interval = (value.account_switch_interval ?? 'off').trim()
   if (interval !== 'off' && (!/^\d+$/.test(interval) || Number(interval) < 1)) {
     errors.account_switch_interval = 'positiveInt'
+  }
+  if (!validDuration(value.sticky_wait_timeout.trim())) errors.sticky_wait_timeout = 'duration'
+  if (!Number.isInteger(value.rebuild_max_tokens) || value.rebuild_max_tokens < 0) {
+    errors.rebuild_max_tokens = 'nonNegativeInt'
   }
   const hedge = value.first_event_hedge.trim()
   if (hedge !== 'off' && hedge !== 'auto' && (!/^\d+$/.test(hedge) || Number(hedge) < 1)) {

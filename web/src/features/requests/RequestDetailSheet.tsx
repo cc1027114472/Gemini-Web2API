@@ -73,6 +73,52 @@ export function RequestDetailSheet({
       : []),
   ]
   const usage = request.usage
+  const diagnostics = [
+    request.session_mode,
+    request.session_basis,
+    request.session_rebuilt,
+    request.session_wait_timed_out,
+    request.session_account_switched,
+    request.session_retry_count,
+    request.session_trimmed_tokens,
+    request.session_wait_ms,
+  ].some(Boolean)
+  const diagnosticItems = [
+    ...(request.session_mode ? [{ label: m.sessionMode, value: request.session_mode }] : []),
+    ...(request.session_basis ? [{ label: m.sessionBasis, value: request.session_basis }] : []),
+    ...(request.session_wait_ms !== undefined || request.session_wait_timed_out
+      ? [
+          {
+            label: m.sessionWait,
+            value: `${request.session_wait_ms ?? 0} ms${request.session_wait_timed_out ? ' · ' + m.yes : ''}`,
+          },
+        ]
+      : []),
+    ...(request.session_retry_count
+      ? [{ label: m.sessionRetry, value: formatNumber(request.session_retry_count, language) }]
+      : []),
+    ...(request.session_rebuilt
+      ? [
+          {
+            label: m.sessionRebuild,
+            value: `${request.session_rebuild_reason ?? m.yes}${
+              request.session_rebuild_count && request.session_rebuild_count > 1
+                ? ' ×' + String(request.session_rebuild_count)
+                : ''
+            }`,
+          },
+        ]
+      : []),
+    ...(request.session_account_switched ? [{ label: m.sessionSwitch, value: m.yes }] : []),
+    ...(request.session_trimmed_tokens
+      ? [
+          {
+            label: m.sessionTrim,
+            value: formatNumber(request.session_trimmed_tokens, language),
+          },
+        ]
+      : []),
+  ]
   return (
     <Dialog
       open
@@ -119,6 +165,11 @@ export function RequestDetailSheet({
           <DetailSection title={m.summary}>
             <DetailList items={summary} />
           </DetailSection>
+          {diagnostics && diagnosticItems.length > 0 && (
+            <DetailSection title={m.sessionRoute}>
+              <DetailList items={diagnosticItems} />
+            </DetailSection>
+          )}
           {usage && (
             <DetailSection title={m.tokens}>
               <DetailList

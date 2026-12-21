@@ -109,6 +109,9 @@ func Mount(router *gin.Engine, deps Deps) {
 	api.GET("/requests", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"requests": logging.ActiveRequests(), "recent": logging.RecentRequests()})
 	})
+	api.GET("/sessions", func(c *gin.Context) { c.JSON(http.StatusOK, adapter.SessionInventory(h.Pool)) })
+	api.DELETE("/sessions/:id", h.releaseSession)
+	api.POST("/sessions/:id/rebuild", h.rebuildSession)
 	api.POST("/requests/:id/cancel", h.cancelRequest)
 	api.GET("/requests/:id/body", requestdb.BodyHandler(deps.Store))
 	api.GET("/logs", requestdb.LogsHandler(deps.Store))

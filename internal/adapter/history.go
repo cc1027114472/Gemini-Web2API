@@ -190,7 +190,7 @@ func rememberHistory(ctx context.Context, pool *balancer.AccountPool, result gen
 		}
 	}
 	allKeys := append(append([]string(nil), keys...), tailKeys...)
-	conversations.put(state, accountID, contextTokens, allKeys...)
+	conversations.put(state, accountID, contextTokens, result.Model, allKeys...)
 	for _, key := range allKeys {
 		pool.BindSession(key, accountID)
 	}

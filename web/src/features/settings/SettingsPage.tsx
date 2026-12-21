@@ -55,6 +55,9 @@ const envNames: Record<string, string> = {
   proxy: 'PROXY',
   save_history: 'GEMINI_SAVE_HISTORY',
   continue_session: 'GEMINI_CONTINUE_SESSION',
+  sticky_wait_timeout: 'STICKY_WAIT_TIMEOUT',
+  sticky_jitter: 'STICKY_JITTER',
+  rebuild_max_tokens: 'REBUILD_MAX_TOKENS',
   nonstream_keepalive: 'NONSTREAM_KEEPALIVE',
   fake_stream: 'FAKE_STREAM',
   model_mapping: 'MODEL_MAPPING',
@@ -423,6 +426,7 @@ export function SettingsPage() {
     switches: m.errorMaxAccountSwitches,
     nonNegativeInt: m.errorNonNegativeInt,
     positiveInt: m.errorPositiveInt,
+    duration: m.errorDuration,
   }
   const errorOf = (key: keyof SettingErrors) => {
     const problem = problems[key]
@@ -435,6 +439,9 @@ export function SettingsPage() {
     auth_states: m.authStates,
     save_history: m.saveHistory,
     continue_session: m.continueSession,
+    sticky_wait_timeout: m.stickyWaitTimeout,
+    sticky_jitter: m.stickyJitter,
+    rebuild_max_tokens: m.rebuildMaxTokens,
     nonstream_keepalive: m.nonstreamKeepalive,
     fake_stream: m.fakeStream,
     model_mapping: m.modelMapping,
@@ -514,7 +521,10 @@ export function SettingsPage() {
       ]}
     />
   )
-  const duration = (key: 'account_cooldown' | 'session_ttl' | 'init_timeout', label: string) => (
+  const duration = (
+    key: 'account_cooldown' | 'session_ttl' | 'init_timeout' | 'sticky_wait_timeout',
+    label: string,
+  ) => (
     <DurationInput
       id={key}
       value={value[key]}
@@ -685,6 +695,42 @@ export function SettingsPage() {
               checked={value.continue_session}
               onCheckedChange={(next) => {
                 set('continue_session', next)
+              }}
+            />
+          </SettingRow>
+          <SettingRow
+            id="sticky_wait_timeout"
+            label={m.stickyWaitTimeout}
+            hint={m.stickyWaitTimeoutHint}
+            error={errorOf('sticky_wait_timeout')}
+          >
+            {duration('sticky_wait_timeout', m.stickyWaitTimeout)}
+          </SettingRow>
+          <SettingRow id="sticky_jitter" label={m.stickyJitter} hint={m.stickyJitterHint}>
+            <SwitchControl
+              id="sticky_jitter"
+              checked={value.sticky_jitter}
+              onCheckedChange={(next) => {
+                set('sticky_jitter', next)
+              }}
+            />
+          </SettingRow>
+          <SettingRow
+            id="rebuild_max_tokens"
+            label={m.rebuildMaxTokens}
+            hint={m.rebuildMaxTokensHint}
+            error={errorOf('rebuild_max_tokens')}
+          >
+            <NumberInput
+              id="rebuild_max_tokens"
+              aria-describedby="rebuild_max_tokens-error"
+              value={value.rebuild_max_tokens}
+              min={0}
+              max={2000000}
+              decreaseLabel={m.decrease}
+              increaseLabel={m.increase}
+              onChange={(next) => {
+                set('rebuild_max_tokens', next)
               }}
             />
           </SettingRow>

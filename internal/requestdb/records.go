@@ -15,7 +15,9 @@ import (
 // recordColumns 是请求记录查询读取的列，最后一列表示是否保存了正文
 const recordColumns = `r.id, r.response_id, r.time, r.protocol, r.path, r.model, r.provider_model, r.account, r.api_key, COALESCE(k.mask, ''), r.status, r.state,
  r.duration_ms, r.first_event_ms, r.queue_ms, r.input_tokens, r.reasoning_tokens, r.reply_tokens, r.total_tokens,
- r.tool_calls, r.error, r.failure_source, r.attempts, r.thinking, EXISTS(SELECT 1 FROM request_bodies b WHERE b.id = r.id)`
+ r.tool_calls, r.error, r.failure_source, r.attempts, r.thinking, EXISTS(SELECT 1 FROM request_bodies b WHERE b.id = r.id),
+ r.session_mode, r.session_basis, r.session_wait_ms, r.session_wait_timed_out, r.session_rebuilt, r.session_rebuild_count,
+ r.session_rebuild_reason, r.session_account_switched, r.session_retry_count, r.session_trimmed_tokens`
 
 // searchColumns 是关键字匹配的请求记录列
 var searchColumns = []string{"id", "response_id", "model", "provider_model", "account", "error"}
@@ -49,12 +51,16 @@ func scanRecord(rows *sql.Rows) (UsageRecord, error) {
 	var record UsageRecord
 	var at int64
 	var attempts string
+	var waitTimedOut, rebuilt, switched int
 	err := rows.Scan(&record.ID, &record.ResponseID, &at, &record.Protocol, &record.Path, &record.Model, &record.ProviderModel,
 		&record.Account, &record.APIKey, &record.APIKeyLabel, &record.Status, &record.State, &record.DurationMS, &record.FirstEventMS, &record.QueueMS, &record.InputTokens,
-		&record.ReasoningTokens, &record.ReplyTokens, &record.TotalTokens, &record.ToolCalls, &record.Error, &record.FailureSource, &attempts, &record.Thinking, &record.HasBody)
+		&record.ReasoningTokens, &record.ReplyTokens, &record.TotalTokens, &record.ToolCalls, &record.Error, &record.FailureSource, &attempts, &record.Thinking, &record.HasBody,
+		&record.SessionMode, &record.SessionBasis, &record.SessionWaitMS, &waitTimedOut, &rebuilt, &record.SessionRebuildCount,
+		&record.SessionRebuildReason, &switched, &record.SessionRetryCount, &record.SessionTrimmedTokens)
 	if err != nil {
 		return record, err
 	}
+	record.SessionWaitTimedOut, record.SessionRebuilt, record.SessionSwitched = waitTimedOut != 0, rebuilt != 0, switched != 0
 	record.Time = time.UnixMilli(at).UTC()
 	if err := json.Unmarshal([]byte(attempts), &record.Attempts); err != nil {
 		return record, err
@@ -118,6 +124,13 @@ func (store *Store) recordPage(ctx context.Context, query UsageRecordQuery) (Usa
 var csvHeader = []string{
 	"time", "id", "response_id", "protocol", "path", "model", "provider_model", "thinking", "account", "api_key", "status", "state", "duration_ms",
 	"first_event_ms", "queue_ms", "input_tokens", "reasoning_tokens", "reply_tokens", "total_tokens", "tool_calls", "error", "attempts",
+	"session_mode", "session_basis", "session_wait_ms", "session_wait_timed_out", "session_rebuilt", "session_rebuild_count",
+	"session_rebuild_reason", "session_account_switched", "session_retry_count", "session_trimmed_tokens",
+}
+
+// boolText 把布尔值写成 CSV 中的 true 或 false
+func boolText(value bool) string {
+	return strconv.FormatBool(value)
 }
 
 // csvText 为可能被电子表格当作公式的文本加单引号前缀
@@ -156,6 +169,9 @@ func (store *Store) ExportRecords(ctx context.Context, query UsageRecordQuery, o
 				integer(record.DurationMS), integer(record.FirstEventMS), integer(record.QueueMS), integer(record.InputTokens),
 				integer(record.ReasoningTokens), integer(record.ReplyTokens), integer(record.TotalTokens), strconv.Itoa(record.ToolCalls),
 				csvText(record.Error), string(attempts),
+				record.SessionMode, record.SessionBasis, integer(record.SessionWaitMS), boolText(record.SessionWaitTimedOut),
+				boolText(record.SessionRebuilt), strconv.Itoa(record.SessionRebuildCount), csvText(record.SessionRebuildReason),
+				boolText(record.SessionSwitched), strconv.Itoa(record.SessionRetryCount), strconv.Itoa(record.SessionTrimmedTokens),
 			}); err != nil {
 				return err
 			}

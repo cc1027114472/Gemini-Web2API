@@ -9,6 +9,9 @@ function baseConfig(patch: Partial<ServiceConfig> = {}): ServiceConfig {
     proxy: '',
     save_history: false,
     continue_session: false,
+    sticky_wait_timeout: '20s',
+    sticky_jitter: true,
+    rebuild_max_tokens: 60000,
     nonstream_keepalive: false,
     fake_stream: false,
     model_mapping: '',
@@ -45,6 +48,34 @@ function baseConfig(patch: Partial<ServiceConfig> = {}): ServiceConfig {
     ...patch,
   }
 }
+
+describe('validateSettings auto session fields', () => {
+  it('accepts positive durations and rejects invalid or zero durations', () => {
+    for (const good of ['20s', '2m', '1h30m', '500ms', '1.5s']) {
+      expect(
+        validateSettings(baseConfig({ sticky_wait_timeout: good }), '', false).sticky_wait_timeout,
+      ).toBeUndefined()
+    }
+    for (const bad of ['', '0', '0s', '-1s', '20', 'abc', '20x']) {
+      expect(
+        validateSettings(baseConfig({ sticky_wait_timeout: bad }), '', false).sticky_wait_timeout,
+      ).toBeTruthy()
+    }
+  })
+
+  it('accepts non-negative rebuild token budgets and rejects negatives or fractions', () => {
+    for (const good of [0, 60000, 2000000]) {
+      expect(
+        validateSettings(baseConfig({ rebuild_max_tokens: good }), '', false).rebuild_max_tokens,
+      ).toBeUndefined()
+    }
+    for (const bad of [-1, 1.5, Number.NaN]) {
+      expect(
+        validateSettings(baseConfig({ rebuild_max_tokens: bad }), '', false).rebuild_max_tokens,
+      ).toBeTruthy()
+    }
+  })
+})
 
 describe('validateSettings numeric switch & timeout fields', () => {
   it('rejects empty, NaN and 0 for first_event_timeout, account_switch_interval and first_event_hedge', () => {

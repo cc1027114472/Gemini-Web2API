@@ -436,6 +436,29 @@ func runGenerationAttempts(
 	if _, _, _, exists := conversations.get(sessionKey); policy == sessionRebuild && !exists && !(sessionKey != "" && pool.SessionBound(sessionKey)) {
 		sessionKey = ""
 	}
+	routeMode, routeBasis := sessionRouteClassification(ctx, sessionKey, len(bridge.Definitions) > 0)
+	trace.SetSessionRoute(routeMode, routeBasis)
+	sessionMetrics.recordRoute(routeMode)
+	rebuildRecorded := false
+	markRebuild := func(reason string) {
+		trace.AddSessionRebuild(reason)
+		sessionMetrics.recordRebuild(&rebuildRecorded)
+	}
+	switchRecorded, firstAccount := false, ""
+	markAccount := func(accountID string) {
+		if accountID == "" {
+			return
+		}
+		if firstAccount == "" {
+			firstAccount = accountID
+			return
+		}
+		if accountID != firstAccount && !switchRecorded {
+			switchRecorded = true
+			trace.MarkSessionSwitched()
+			sessionMetrics.recordSwitch()
+		}
+	}
 	releaseSession := func() {}
 	if policy == sessionCreate && sessionKey != "" {
 		var err error
@@ -506,6 +529,7 @@ func runGenerationAttempts(
 		if !rebuildable && !newSession {
 			return false
 		}
+		markRebuild(reason)
 		if isHistoryKey(sessionKey) {
 			pool.ClearSession(sessionKey)
 			conversations.drop(sessionKey)
@@ -576,6 +600,8 @@ func runGenerationAttempts(
 					trace.Progress("WARN", boundID, "亲和账号不可用，改走普通选号", "会话", selectionKey)
 					continue
 				}
+				trace.AddSessionWait(0, true)
+				sessionMetrics.recordWaitTimeout()
 				if fallbackBound(boundID, selectionKey, "绑定账号暂不可用，换号重建网页会话") {
 					continue
 				}
@@ -588,10 +614,16 @@ func runGenerationAttempts(
 			// waitLimit 为 0 时也立即超时，表示绑定账号正忙或冷却时不等待，直接换号重建
 			acquireCtx, cancelAcquire = context.WithTimeout(ctx, max(waitLimit, 0))
 		}
+		acquireStarted := time.Now()
 		client, accountID, releaseRequest, err := pool.AcquireForModel(acquireCtx, selectionKey, requestedModel, excluded)
+		waitedMS := time.Since(acquireStarted).Milliseconds()
 		timedOut := cancelAcquire != nil && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil
 		if cancelAcquire != nil {
 			cancelAcquire()
+		}
+		if waitBound {
+			trace.AddSessionWait(waitedMS, timedOut)
+			sessionMetrics.recordWait(waitedMS, timedOut)
 		}
 		if err != nil {
 			if timedOut && waitBound {
@@ -638,6 +670,7 @@ func runGenerationAttempts(
 			}
 			return generationResult{}, accountID, noAccountError(ctx, pool, requestedModel)
 		}
+		markAccount(accountID)
 		if err := waitSwitchInterval(ctx, lastFailedAt, lastFailedAccount, accountID); err != nil {
 			releaseRequest()
 			return generationResult{}, lastAccountID, err
@@ -666,6 +699,7 @@ func runGenerationAttempts(
 		result, winnerID, err := raceFirstEvent(ctx, pool, requestedModel, client, accountID, releaseRequest, run, onEvent, target)
 		accountID = winnerID
 		if err == nil {
+			markAccount(accountID)
 			result.Model = cmp.Or(result.Model, requestedModel)
 			if affinityKey != "" && (!newSession || selectionKey == affinityKey || !pool.SessionBound(affinityKey) || affinitySticky) {
 				pool.BindSession(affinityKey, accountID)
@@ -698,17 +732,20 @@ func runGenerationAttempts(
 				conversations.drop(sessionKey)
 				newSession = true
 				requestAttempts = accountAttempts(availableAccounts)
+				markRebuild("网页会话丢失，原账号重建")
 				trace.Progress("WARN", accountID, "网页会话丢失，在原账号重建", "会话", sessionKey)
 				continue
 			}
 			if isHistoryKey(sessionKey) {
 				sessionKey, newSession, requestAttempts = "", true, accountAttempts(availableAccounts)
+				markRebuild("网页会话丢失，换号重建")
 			} else {
 				// 显式会话键保留：网页会话丢失后按完整历史重建并改绑到新账号
 				pool.ClearSession(sessionKey)
 				conversations.drop(sessionKey)
 				newSession = true
 				requestAttempts = accountAttempts(availableAccounts)
+				markRebuild("网页会话丢失，换号重建")
 			}
 			continue
 		}
@@ -725,7 +762,11 @@ func runGenerationAttempts(
 				conversations.drop(sessionKey)
 				newSession = true
 				requestAttempts = accountAttempts(availableAccounts)
+				markRebuild("访客附件不可用，换号重建")
 			} else {
+				if sessionKey != "" {
+					markRebuild("访客附件不可用，换号重建")
+				}
 				sessionKey, newSession, requestAttempts = "", true, accountAttempts(availableAccounts)
 			}
 			continue
@@ -738,10 +779,13 @@ func runGenerationAttempts(
 				retryPending = true
 				if sessionKey != "" {
 					conversations.drop(sessionKey)
+					markRebuild("账号暂时失败，原账号重建")
 				}
 				newSession = true
 				requestAttempts = accountAttempts(availableAccounts)
 				sameAccountRetries++
+				trace.AddSessionRetry()
+				sessionMetrics.recordRetry()
 				if sessionKey != "" {
 					trace.Progress("WARN", accountID, "账号暂时失败，在原账号重建网页会话", "原因", err.Error())
 				} else {
@@ -759,15 +803,19 @@ func runGenerationAttempts(
 			}
 			trace.AttemptFailed(accountID, upstreamStatus(err), err)
 			retryPending = true
+			rebuildReason := "账号暂时不可用，换号重建"
 			switch {
 			case isAccountContextError(err) || errors.Is(err, gemini.ErrGuestAttachments):
 				excludedAccountIDs[accountID] = struct{}{}
+				rebuildReason = "账号上下文异常，换号重建"
 			case isQuota:
 				quotaSwitchCount++
 				excludedAccountIDs[accountID] = struct{}{}
+				rebuildReason = "账号额度不足，换号重建"
 			default:
 				avoid(accountID)
 			}
+			markRebuild(rebuildReason)
 			if transient && !visibleOutput() && regenerated < regenerations {
 				regenerated++
 				regenerating = true
@@ -1200,7 +1248,7 @@ func runGenerationWithClient(
 			if remember {
 				keys = append(keys, sessionKey)
 			}
-			conversations.put(conversation, accountID, nextContextTokens, keys...)
+			conversations.put(conversation, accountID, nextContextTokens, model.ID, keys...)
 			pool.BindSession(responseID, accountID)
 			pool.BindSession(snapshot.CID, accountID)
 			if remember {
