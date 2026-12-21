@@ -5,7 +5,7 @@ import { appMessages } from '@/app/messages'
 import { toast } from '@/components/ui/toast'
 import { runBatch } from '@/features/accounts/batch'
 import { accountsMessages } from '@/features/accounts/messages'
-import type { Account, AccountTask } from '@/features/accounts/types'
+import type { Account, AccountsUsage, AccountTask } from '@/features/accounts/types'
 import { cooldownsKey } from '@/features/models/queries'
 import { api } from '@/lib/api'
 import { fill, serverText, useMessages } from '@/lib/i18n'
@@ -163,6 +163,14 @@ export function reorderAccounts(accountIds: string[]) {
 // exportAccountState 导出单个账号的认证状态 JSON
 export function exportAccountState(id: string) {
   return api<unknown>('/api/accounts/' + encodeURIComponent(id) + '/storage-state')
+}
+
+// refreshAccountsUsage 批量刷新指定账号的官网用量，accountIds 为空时刷新全部可刷新账号
+export function refreshAccountsUsage(accountIds: string[]) {
+  return api<AccountsUsage>('/api/accounts/usage/refresh', {
+    method: 'POST',
+    json: { account_ids: accountIds },
+  })
 }
 
 // useClearCooldown 清除账号的冷却，scope 为模型 ID 或表示账号级冷却的 *

@@ -68,6 +68,16 @@ export interface Account {
   abuse?: AccountAbuse
   custom_label?: string
   max_concurrency?: number
+  // proxy_disabled 表示账号被手动排除在 API 调度之外（当前对应 enabled=false）
+  proxy_disabled?: boolean
+  // capacity_tier 是慢启动容量梯队：Tier1Cold、Tier2Warming 或 Tier3SweetSpot
+  capacity_tier?: 'Tier1Cold' | 'Tier2Warming' | 'Tier3SweetSpot'
+  // restricted 表示上游判定账号当前不可用或受限
+  restricted?: boolean
+  // forbidden 表示账号受限或无权限，自动刷新用量时应跳过
+  forbidden?: boolean
+  // forbidden_reason 是可读的受限原因
+  forbidden_reason?: string
 }
 
 // AccountUsageStatus 对应 GET /api/accounts/usage 的 accounts 项，error 为本次读取用量失败的原因
@@ -76,6 +86,9 @@ export interface AccountUsageStatus {
   state: AccountState
   usage?: AccountUsage
   error?: string
+  // skipped 表示本次自动刷新按状态跳过，skip_reason 是原因码
+  skipped?: boolean
+  skip_reason?: string
 }
 
 // AccountsUsage 对应 GET /api/accounts/usage 的响应

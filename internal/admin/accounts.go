@@ -3,7 +3,9 @@ package admin
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -85,6 +87,8 @@ type accountView struct {
 	Abuse *gemini.AbuseStatus `json:"abuse,omitempty"`
 	// FixedProxyID 是账号固定代理命中代理池条目时的唯一标识，不在代理池中时为空
 	FixedProxyID string `json:"fixed_proxy_id,omitempty"`
+	// ProxyDisabled 表示账号不参与 API 调度，与 Antigravity-Manager 的反代禁用语义对齐
+	ProxyDisabled bool `json:"proxy_disabled"`
 }
 
 // accountViews 返回全部账号的管理端状态
@@ -97,15 +101,58 @@ func (h *handler) accountViewsFrom(pool balancer.PoolStatus) []accountView {
 	views := make([]accountView, len(accounts))
 	for index, account := range accounts {
 		views[index].AccountStatus = account
+		views[index].ProxyDisabled = !account.Enabled
+		var abuse *gemini.AbuseStatus
 		if client := h.Pool.Client(account.AccountID); client != nil {
 			views[index].Email = client.Email()
-			views[index].Abuse = client.AbuseStatus()
+			abuse = client.AbuseStatus()
+			views[index].Abuse = abuse
+		}
+		if account.Restricted || account.Forbidden || (abuse != nil && abuse.Restricted) {
+			views[index].Forbidden = true
+			views[index].ForbiddenReason = forbiddenReason(account.ForbiddenReason, account.LastError, abuse)
 		}
 		if h.Accounts != nil && account.FixedProxy != "" {
 			views[index].FixedProxyID = h.Accounts.PoolProxyID(account.FixedProxy)
 		}
 	}
 	return views
+}
+
+// forbiddenReason 生成账号受限原因，优先使用持久化原因，其次最近错误，最后使用 Google 异常状态码
+func forbiddenReason(existing, lastError string, abuse *gemini.AbuseStatus) string {
+	if strings.TrimSpace(existing) != "" {
+		return existing
+	}
+	if strings.TrimSpace(lastError) != "" {
+		return lastError
+	}
+	if abuse != nil && abuse.Restricted {
+		if abuse.Code != 0 {
+			return fmt.Sprintf("Google 账号受限（状态码 %d）", abuse.Code)
+		}
+		return "Google 账号受限"
+	}
+	return "账号当前不可用或无权限"
+}
+
+// usageSkipReason 返回单账号用量刷新被跳过的原因，空字符串表示可以刷新
+func usageSkipReason(view accountView) string {
+	if !view.Enabled {
+		return "账号已停用"
+	}
+	if view.Forbidden {
+		return "账号无权限，已跳过自动刷新"
+	}
+	switch view.State {
+	case balancer.StateInitializing:
+		return "账号初始化中"
+	case balancer.StateAuthRequired:
+		return "账号需要重新登录"
+	case balancer.StateUnavailable:
+		return "账号当前不可用"
+	}
+	return ""
 }
 
 // account 返回单个账号的状态
@@ -241,11 +288,16 @@ func (h *handler) verifyAccount(c *gin.Context) {
 	h.respondAccount(c, id, h.Accounts.Verify(id))
 }
 
-// refreshUsage 重新读取一个账号的官网用量，账号停用或尚未登录时返回 409
+// refreshUsage 重新读取一个账号的官网用量，账号停用、受限或尚未登录时返回 409
 func (h *handler) refreshUsage(c *gin.Context) {
 	id := c.Param("id")
-	if _, ok := h.account(id); !ok {
+	view, ok := h.account(id)
+	if !ok {
 		writeError(c, http.StatusNotFound, "account_not_found", "账号不存在")
+		return
+	}
+	if reason := usageSkipReason(view); reason != "" {
+		writeError(c, http.StatusConflict, "usage_skipped", reason)
 		return
 	}
 	client := h.Pool.Client(id)
@@ -259,10 +311,91 @@ func (h *handler) refreshUsage(c *gin.Context) {
 			c.JSON(http.StatusOK, gin.H{"usage": nil})
 			return
 		}
+		if gemini.IsForbiddenError(err) {
+			reason := logging.SanitizeError(err.Error())
+			if h.Accounts != nil {
+				if setErr := h.Accounts.SetForbidden(id, true, reason); setErr != nil {
+					logging.Warn(id, "保存账号无权限状态失败", "错误", setErr)
+				}
+			}
+			writeError(c, http.StatusConflict, "usage_skipped", "账号无权限，已跳过自动刷新")
+			return
+		}
 		writeError(c, http.StatusBadGateway, "usage_failed", logging.SanitizeError(err.Error()))
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"usage": usage})
+}
+
+// refreshAccountsUsage 批量刷新指定账号的官网用量，account_ids 为空时刷新全部可刷新账号
+func (h *handler) refreshAccountsUsage(c *gin.Context) {
+	var input struct {
+		AccountIDs []string `json:"account_ids"`
+	}
+	if !bindJSON(c, &input) {
+		return
+	}
+	usage := h.Pool.RefreshUsage(c.Request.Context(), input.AccountIDs)
+	h.recordForbidden(usage)
+	c.JSON(http.StatusOK, usage)
+}
+
+// recordForbidden 把批量用量刷新中确认无权限的账号持久化为受限，后续自动刷新会跳过
+func (h *handler) recordForbidden(usage balancer.PoolUsageStatus) {
+	if h.Accounts == nil {
+		return
+	}
+	for _, item := range usage.Accounts {
+		if !item.Skipped || strings.TrimSpace(item.Error) == "" || (item.SkipReason != "forbidden" && item.SkipReason != "restricted") {
+			continue
+		}
+		reason := strings.TrimSpace(item.Error)
+		if err := h.Accounts.SetForbidden(item.AccountID, true, reason); err != nil {
+			logging.Warn(item.AccountID, "保存账号无权限状态失败", "错误", err)
+		}
+	}
+}
+
+// exportedAccount 是批量导出的单个账号认证状态
+type exportedAccount struct {
+	AccountID string          `json:"account_id"`
+	Email     string          `json:"email,omitempty"`
+	State     json.RawMessage `json:"state"`
+}
+
+// exportAccounts 批量导出账号认证状态，account_ids 为空时导出全部账号
+func (h *handler) exportAccounts(c *gin.Context) {
+	var input struct {
+		AccountIDs []string `json:"account_ids"`
+	}
+	if !bindJSON(c, &input) {
+		return
+	}
+	views := h.accountViews()
+	viewsByID := make(map[string]accountView, len(views))
+	for _, view := range views {
+		viewsByID[view.AccountID] = view
+	}
+	ids := input.AccountIDs
+	if len(ids) == 0 {
+		ids = make([]string, 0, len(views))
+		for _, view := range views {
+			ids = append(ids, view.AccountID)
+		}
+	}
+	items := make([]exportedAccount, 0, len(ids))
+	for _, id := range ids {
+		view, ok := viewsByID[id]
+		if !ok {
+			continue
+		}
+		data, err := h.Accounts.ExportState(id)
+		if err != nil {
+			continue
+		}
+		items = append(items, exportedAccount{AccountID: id, Email: view.Email, State: json.RawMessage(data)})
+	}
+	c.JSON(http.StatusOK, gin.H{"accounts": items})
 }
 
 // chromeProfile 是本机 Chrome 中可导入的账号

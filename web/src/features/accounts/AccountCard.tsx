@@ -5,10 +5,12 @@ import {
   Copy,
   Download,
   KeyRound,
+  Lock,
   Power,
   PowerOff,
   RefreshCw,
   ShieldCheck,
+  Snowflake,
   Trash2,
 } from 'lucide-react'
 import { useState } from 'react'
@@ -137,6 +139,18 @@ export function AccountCard({
               <Badge tone={stateTone(account.state)}>{sm[account.state]}</Badge>
             )}
             <AbuseBadge abuse={account.abuse} />
+            {account.capacity_tier === 'Tier1Cold' && (
+              <span className="inline-flex items-center gap-1 rounded-sm border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[11px] text-sky-700 dark:text-sky-300">
+                <Snowflake size={10} aria-hidden />
+                {m.coldProtection}
+              </span>
+            )}
+            {Boolean(account.forbidden || account.abuse?.restricted) && (
+              <span className="inline-flex items-center gap-1 rounded-sm border border-rose-500/30 bg-rose-500/10 px-1.5 py-0.5 text-[11px] font-medium text-rose-700 tabular-nums dark:text-rose-300">
+                <Lock size={10} aria-hidden />
+                403
+              </span>
+            )}
             <span className="rounded-sm bg-hover px-1.5 py-0.5 text-xs text-foreground-muted">
               {account.tier ? tierLabel(account.tier, m.tierFree) : m.none}
             </span>
@@ -238,7 +252,7 @@ export function AccountCard({
               variant="ghost"
               aria-label={m.refreshUsage}
               loading={refreshing}
-              disabled={busy || !account.enabled}
+              disabled={busy || !account.enabled || Boolean(account.forbidden || account.abuse?.restricted)}
               onClick={onRefreshUsage}
             >
               <RefreshCw size={14} aria-hidden />

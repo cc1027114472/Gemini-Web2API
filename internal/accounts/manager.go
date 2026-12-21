@@ -36,6 +36,8 @@ type Settings struct {
 	SaveHistory bool
 	// AuthDir 是管理端导入的账号写入的目录
 	AuthDir string
+	// DataDir 是数据目录，用于保存账号自定义顺序等管理数据
+	DataDir string
 	// Concurrency 是每个账号同时进行的上游请求数
 	Concurrency int
 	// RequireProxy 为 true 时没有可用代理的账号与访客会话被拒绝启动，避免用宿主 IP 直连上游
@@ -96,6 +98,23 @@ func (m *Manager) Settings() Settings {
 
 // Start 登记并启动全部账号与访客会话，返回后首轮初始化全部结束
 func (m *Manager) Start(accounts []auth.LoadedAccount) {
+	if order := m.loadOrder(); len(order) > 0 {
+		rank := make(map[string]int, len(order))
+		for index, id := range order {
+			rank[id] = index
+		}
+		slices.SortStableFunc(accounts, func(left, right auth.LoadedAccount) int {
+			leftRank, leftOK := rank[left.ID]
+			rightRank, rightOK := rank[right.ID]
+			if !leftOK {
+				leftRank = len(order)
+			}
+			if !rightOK {
+				rightRank = len(order)
+			}
+			return cmp.Compare(leftRank, rightRank)
+		})
+	}
 	for _, account := range accounts {
 		m.proxies.SetFixed(account.ID, fixedProxy(account))
 	}
@@ -246,7 +265,7 @@ func (m *Manager) launch(account auth.LoadedAccount, previous *managed, firstDon
 	account.Source.Chrome = chromeVersionFor(account.ID)
 	proxy, source := m.accountProxy(account)
 	account.ProxyURL = proxy
-	info := balancer.AccountInfo{Source: "cookie", Profile: account.Profile, Proxy: proxy, ProxySource: source, CustomLabel: account.CustomLabel, MaxConcurrency: account.MaxConcurrency}
+	info := balancer.AccountInfo{Source: "cookie", Profile: account.Profile, Proxy: proxy, ProxySource: source, CustomLabel: account.CustomLabel, MaxConcurrency: account.MaxConcurrency, Forbidden: account.Forbidden, ForbiddenReason: account.ForbiddenReason}
 	if account.OAuth != nil {
 		info.Source = "chrome"
 	}
@@ -723,6 +742,34 @@ func (m *Manager) SetMaxConcurrency(accountID string, maxConcurrency int) error 
 	return nil
 }
 
+// SetForbidden 记录或清除账号的无权限跳过状态并写回认证文件，同时更新账号池
+func (m *Manager) SetForbidden(accountID string, forbidden bool, reason string) error {
+	reason = strings.TrimSpace(reason)
+	if !forbidden {
+		reason = ""
+	}
+	m.mu.Lock()
+	entry := m.accounts[accountID]
+	m.mu.Unlock()
+	if entry == nil {
+		return fmt.Errorf("账号 %q 不存在", accountID)
+	}
+	if entry.account.Forbidden != forbidden || entry.account.ForbiddenReason != reason {
+		if entry.account.File != nil {
+			if err := entry.account.File.SetForbidden(forbidden, reason); err != nil {
+				return err
+			}
+		}
+		m.mu.Lock()
+		if cur := m.accounts[accountID]; cur != nil {
+			cur.account.Forbidden, cur.account.ForbiddenReason = forbidden, reason
+		}
+		m.mu.Unlock()
+	}
+	m.pool.SetForbidden(accountID, forbidden, reason)
+	return nil
+}
+
 // Reorder 按给定账号 ID 顺序重排账号列表与账号池
 func (m *Manager) Reorder(ids []string) error {
 	if len(ids) == 0 {
@@ -753,7 +800,62 @@ func (m *Manager) Reorder(ids []string) error {
 	m.order = reordered
 	m.mu.Unlock()
 	m.pool.Reorder(reordered)
+	if err := m.saveOrder(reordered); err != nil {
+		logging.Warn("账号管理", "账号顺序保存失败", "错误", err)
+	}
 	return nil
+}
+
+// accountOrderFilename 是账号自定义顺序的持久化文件名，位于数据目录
+const accountOrderFilename = "account-order.json"
+
+// orderFilePath 返回账号顺序文件路径
+func (m *Manager) orderFilePath() string {
+	dir := strings.TrimSpace(m.Settings().DataDir)
+	if dir == "" {
+		dir = "data"
+	}
+	return filepath.Join(dir, accountOrderFilename)
+}
+
+// loadOrder 读取已保存的账号顺序，读取失败或文件不存在时返回空切片
+func (m *Manager) loadOrder() []string {
+	data, err := os.ReadFile(m.orderFilePath())
+	if err != nil {
+		return nil
+	}
+	var ids []string
+	if err := json.Unmarshal(data, &ids); err != nil {
+		return nil
+	}
+	return ids
+}
+
+// saveOrder 原子保存账号顺序供重启后恢复
+func (m *Manager) saveOrder(ids []string) error {
+	path := m.orderFilePath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(ids, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	temp, err := os.CreateTemp(filepath.Dir(path), ".account-order-*.json")
+	if err != nil {
+		return err
+	}
+	tempPath := temp.Name()
+	defer os.Remove(tempPath)
+	if _, err := temp.Write(data); err != nil {
+		temp.Close()
+		return err
+	}
+	if err := temp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tempPath, path)
 }
 
 // TemporaryClient 以停用账号当前的认证状态新建并初始化一个不进入账号池的客户端，账号保持停用
@@ -808,6 +910,9 @@ func (m *Manager) Verify(accountID string) error {
 		if account.AccountID == accountID && account.State != balancer.StateReady && account.State != balancer.StateCooldown {
 			return errors.New(account.LastError)
 		}
+	}
+	if err := m.SetForbidden(accountID, false, ""); err != nil {
+		logging.Warn(accountID, "清除账号无权限状态失败", "错误", err)
 	}
 	return nil
 }

@@ -46,12 +46,12 @@ type BoundSession struct {
 
 // Metadata 保存账号固定身份
 type Metadata struct {
-	ID             string         `json:"id"`
-	Email          string         `json:"email,omitempty"`
-	Proxy          string         `json:"proxy,omitempty"`
-	Source         ImportSource   `json:"source,omitempty"`
-	Language       string         `json:"language,omitempty"`
-	Timezone       string         `json:"timezone,omitempty"`
+	ID       string       `json:"id"`
+	Email    string       `json:"email,omitempty"`
+	Proxy    string       `json:"proxy,omitempty"`
+	Source   ImportSource `json:"source,omitempty"`
+	Language string       `json:"language,omitempty"`
+	Timezone string       `json:"timezone,omitempty"`
 	// Chrome 是导入端指定的 Chrome 主版本，0 表示按账号自动选择版本池中的构建
 	Chrome         int            `json:"chrome,omitempty"`
 	AuthUser       int            `json:"authUser,omitempty"`
@@ -61,6 +61,9 @@ type Metadata struct {
 	Disabled       bool           `json:"disabled,omitempty"`
 	CustomLabel    string         `json:"customLabel,omitempty"`
 	MaxConcurrency int            `json:"maxConcurrency,omitempty"`
+	// Forbidden 表示账号因上游 403/无权限被跳过自动刷新用量，重新验证或更新 Cookie 成功后清除
+	Forbidden       bool   `json:"forbidden,omitempty"`
+	ForbiddenReason string `json:"forbiddenReason,omitempty"`
 }
 
 // StorageState 是兼容 Playwright 的认证状态文件
@@ -78,11 +81,13 @@ type LoadedAccount struct {
 	OAuth        *OAuthMaterial
 	BoundSession *BoundSession
 	// Profile 为 Chrome 导入的 Profile 目录名，Cookie Header 导入时为空
-	Profile        string
-	Disabled       bool
-	CustomLabel    string
-	MaxConcurrency int
-	File           *File
+	Profile         string
+	Disabled        bool
+	CustomLabel     string
+	MaxConcurrency  int
+	Forbidden       bool
+	ForbiddenReason string
+	File            *File
 }
 
 // File 管理一个可原子写回的认证状态文件
@@ -244,7 +249,8 @@ func (f *File) Account() LoadedAccount {
 		ID: source.ID, ProxyURL: proxyURL, Source: source,
 		OAuth: f.state.Metadata.OAuth, BoundSession: f.state.Metadata.BoundSession,
 		Profile: f.state.Metadata.Source.Profile, Disabled: f.state.Metadata.Disabled,
-		CustomLabel: f.state.Metadata.CustomLabel, MaxConcurrency: f.state.Metadata.MaxConcurrency, File: f,
+		CustomLabel: f.state.Metadata.CustomLabel, MaxConcurrency: f.state.Metadata.MaxConcurrency,
+		Forbidden: f.state.Metadata.Forbidden, ForbiddenReason: f.state.Metadata.ForbiddenReason, File: f,
 	}
 }
 
@@ -307,6 +313,19 @@ func (f *File) SetMaxConcurrency(maxConcurrency int) error {
 		maxConcurrency = 0
 	}
 	f.state.Metadata.MaxConcurrency = maxConcurrency
+	return f.writeLocked()
+}
+
+// SetForbidden 记录或清除账号的无权限跳过状态并写回，清除时同时清空原因
+func (f *File) SetForbidden(forbidden bool, reason string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.state.Metadata.Forbidden = forbidden
+	if forbidden {
+		f.state.Metadata.ForbiddenReason = strings.TrimSpace(reason)
+	} else {
+		f.state.Metadata.ForbiddenReason = ""
+	}
 	return f.writeLocked()
 }
 

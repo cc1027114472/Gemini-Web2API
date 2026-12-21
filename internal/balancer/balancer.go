@@ -48,6 +48,10 @@ type AccountInfo struct {
 	CustomLabel string
 	// MaxConcurrency 为单账号最大并发请求数，0 表示不单独限制
 	MaxConcurrency int
+	// Forbidden 表示账号被上游判定为无权限，应跳过自动刷新用量
+	Forbidden bool
+	// ForbiddenReason 是受限原因
+	ForbiddenReason string
 }
 
 type cooldown struct {
@@ -73,6 +77,11 @@ type accountEntry struct {
 	ConsecutiveFails    int
 	// registered 是账号的登记序号
 	registered int
+	// warmSuccesses 与 warmLastActive 记录慢启动热身成功次数与最近成功时间
+	warmSuccesses  int
+	warmLastActive time.Time
+	// restricted 表示最近一次失败显示账号被上游限制或不可用
+	restricted bool
 }
 
 // ModelCooldown 是单个模型的冷却
@@ -109,6 +118,14 @@ type AccountStatus struct {
 	Usage            *gemini.UsageInfo `json:"usage,omitempty"`
 	CustomLabel      string            `json:"custom_label,omitempty"`
 	MaxConcurrency   int               `json:"max_concurrency,omitempty"`
+	// CapacityTier 是慢启动容量梯队：Tier1Cold、Tier2Warming 或 Tier3SweetSpot
+	CapacityTier string `json:"capacity_tier,omitempty"`
+	// Restricted 表示上游判定账号当前不可用或受限（例如未通过信任校验、Google 异常标记）
+	Restricted bool `json:"restricted,omitempty"`
+	// Forbidden 表示账号被持久化为无权限，自动刷新用量会跳过
+	Forbidden bool `json:"forbidden,omitempty"`
+	// ForbiddenReason 是可读的受限原因
+	ForbiddenReason string `json:"forbidden_reason,omitempty"`
 }
 
 // PoolStatus 汇总账号池状态
@@ -136,6 +153,9 @@ type AccountUsageStatus struct {
 	State     string            `json:"state"`
 	Usage     *gemini.UsageInfo `json:"usage,omitempty"`
 	Error     string            `json:"error,omitempty"`
+	// Skipped 表示本次自动刷新按状态跳过，SkipReason 是跳过原因码
+	Skipped    bool   `json:"skipped,omitempty"`
+	SkipReason string `json:"skip_reason,omitempty"`
 }
 
 // PoolUsageStatus 汇总账号池官网用量
@@ -339,6 +359,7 @@ func (p *AccountPool) MarkReady(accountID string) {
 	}
 	entry.State, entry.ReadyAt = StateReady, time.Now()
 	entry.LastError, entry.LastErrorAt, entry.lastErrorBackground = "", time.Time{}, false
+	entry.restricted = false
 	entry.Cooldown, entry.ConsecutiveFails = cooldown{}, 0
 	for _, value := range p.restored[accountID] {
 		entry.restore(value)
@@ -374,6 +395,7 @@ func (p *AccountPool) MarkFailed(accountID string, err error) bool {
 	}
 	changed := entry.State != state || entry.LastError != errorText(err)
 	entry.State = state
+	entry.restricted = errors.Is(err, gemini.ErrAccountRestricted)
 	entry.LastError, entry.LastErrorAt, entry.lastErrorBackground = errorText(err), time.Now(), false
 	p.notifyLocked()
 	return changed
@@ -460,35 +482,19 @@ func (p *AccountPool) SetMaxConcurrency(accountID string, maxConcurrency int) {
 	}
 }
 
-// Reorder 按给定账号 ID 顺序重排账号池，未包含的账号保持原有相对顺序
-func (p *AccountPool) Reorder(ids []string) {
+// SetForbidden 更新账号的无权限受限标记与原因，不影响账号的生成调度
+func (p *AccountPool) SetForbidden(accountID string, forbidden bool, reason string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if len(ids) == 0 || len(p.entries) == 0 {
-		return
+	if entry := p.entry(accountID); entry != nil {
+		entry.Info.Forbidden, entry.Info.ForbiddenReason = forbidden, reason
+		p.notifyLocked()
 	}
-	byID := make(map[string]*accountEntry, len(p.entries))
-	for _, entry := range p.entries {
-		byID[entry.AccountID] = entry
-	}
-	reordered := make([]*accountEntry, 0, len(p.entries))
-	seen := make(map[string]struct{}, len(ids))
-	for _, id := range ids {
-		if _, dup := seen[id]; dup {
-			continue
-		}
-		if entry, ok := byID[id]; ok {
-			reordered = append(reordered, entry)
-			seen[id] = struct{}{}
-		}
-	}
-	for _, entry := range p.entries {
-		if _, ok := seen[entry.AccountID]; !ok {
-			reordered = append(reordered, entry)
-		}
-	}
-	p.entries = reordered
-	p.notifyLocked()
+}
+
+// Reorder 按给定账号 ID 顺序重排账号池，未包含的账号保持原有相对顺序
+func (p *AccountPool) Reorder(ids []string) {
+	p.SetAccountOrder(ids)
 }
 
 // Remove 删除账号并解除其会话绑定
@@ -705,7 +711,31 @@ func (p *AccountPool) RetryAfter(ctx context.Context, modelID string) time.Time 
 	return earliest
 }
 
-// ReportSuccess 清除账号与该模型的失败状态
+// 慢启动容量梯队，与 Antigravity-Manager 的冷号保护对齐
+const (
+	CapacityTierCold      = "Tier1Cold"
+	CapacityTierWarming   = "Tier2Warming"
+	CapacityTierSweetSpot = "Tier3SweetSpot"
+	// warmthRetention 是热身状态保留时长，超过后账号回到冷号
+	warmthRetention = 2 * time.Hour
+)
+
+// capacityTier 返回账号当前慢启动梯队：两小时内无成功请求为冷号，1 次成功为初热，2 次及以上为黄金区
+func (e *accountEntry) capacityTier(now time.Time) string {
+	if e.warmLastActive.IsZero() || now.Sub(e.warmLastActive) > warmthRetention {
+		return CapacityTierCold
+	}
+	switch {
+	case e.warmSuccesses <= 0:
+		return CapacityTierCold
+	case e.warmSuccesses == 1:
+		return CapacityTierWarming
+	default:
+		return CapacityTierSweetSpot
+	}
+}
+
+// ReportSuccess 清除账号与该模型的失败状态并记录一次慢启动热身成功
 func (p *AccountPool) ReportSuccess(accountID string, modelID string) {
 	cleared := false
 	defer func() {
@@ -722,6 +752,14 @@ func (p *AccountPool) ReportSuccess(accountID string, modelID string) {
 		entry.ConsecutiveFails = 0
 		entry.Cooldown = cooldown{}
 		delete(entry.ModelCooldowns, modelID)
+		now := time.Now()
+		if now.Sub(entry.warmLastActive) > warmthRetention {
+			entry.warmSuccesses = 1
+		} else {
+			entry.warmSuccesses++
+		}
+		entry.warmLastActive = now
+		entry.restricted = false
 		p.notifyLocked()
 	}
 }
@@ -756,6 +794,9 @@ func (p *AccountPool) ReportFailureContext(ctx context.Context, accountID string
 	}
 	now := time.Now()
 	entry.LastError, entry.LastErrorAt, entry.lastErrorBackground = errorText(err), now, false
+	if errors.Is(err, gemini.ErrAccountRestricted) {
+		entry.restricted = true
+	}
 	if errors.Is(err, gemini.ErrTransport) {
 		warn("网络错误，账号不冷却", "原因", err)
 		p.reportTransport(err)
@@ -1286,6 +1327,50 @@ func (p *AccountPool) Status() PoolStatus {
 
 // Usage 返回各账号最近读取的官网用量，refresh 为 true 时并发重新读取
 func (p *AccountPool) Usage(ctx context.Context, refresh bool) PoolUsageStatus {
+	return p.usage(ctx, refresh, nil)
+}
+
+// RefreshUsage 只刷新指定账号的官网用量，accountIDs 为空时刷新全部可刷新账号
+func (p *AccountPool) RefreshUsage(ctx context.Context, accountIDs []string) PoolUsageStatus {
+	if len(accountIDs) == 0 {
+		return p.usage(ctx, true, nil)
+	}
+	only := make(map[string]struct{}, len(accountIDs))
+	for _, id := range accountIDs {
+		only[id] = struct{}{}
+	}
+	return p.usage(ctx, true, only)
+}
+
+// usageSkipReason 返回自动刷新用量时应跳过的原因码，空字符串表示可以刷新
+func usageSkipReason(entry *accountEntry) string {
+	if entry.State == StateDisabled {
+		return "disabled"
+	}
+	if entry.Info.Forbidden {
+		return "forbidden"
+	}
+	if entry.State == StateInitializing {
+		return "initializing"
+	}
+	if entry.State == StateAuthRequired {
+		return "auth_required"
+	}
+	if entry.restricted {
+		return "restricted"
+	}
+	if entry.Client != nil {
+		if abuse := entry.Client.AbuseStatus(); abuse != nil && abuse.Restricted {
+			return "restricted"
+		}
+	}
+	if entry.State == StateUnavailable {
+		return "unavailable"
+	}
+	return ""
+}
+
+func (p *AccountPool) usage(ctx context.Context, refresh bool, only map[string]struct{}) PoolUsageStatus {
 	p.mu.Lock()
 	now := time.Now()
 	accounts := make([]AccountUsageStatus, 0, len(p.entries))
@@ -1294,11 +1379,19 @@ func (p *AccountPool) Usage(ctx context.Context, refresh bool) PoolUsageStatus {
 		if entry.guest() {
 			continue
 		}
+		if only != nil {
+			if _, ok := only[entry.AccountID]; !ok {
+				continue
+			}
+		}
 		account := AccountUsageStatus{AccountID: entry.AccountID, State: entry.status(now).State}
 		var client *gemini.Client
 		if entry.Client != nil && entry.State != StateDisabled {
 			client = entry.Client
 			account.Usage = entry.Client.CachedUsage()
+		}
+		if skip := usageSkipReason(entry); skip != "" {
+			account.Skipped, account.SkipReason, client = true, skip, nil
 		}
 		accounts, clients = append(accounts, account), append(clients, client)
 	}
@@ -1321,6 +1414,13 @@ func (p *AccountPool) Usage(ctx context.Context, refresh bool) PoolUsageStatus {
 					accounts[index].Usage = nil
 					return
 				}
+				if gemini.IsForbiddenError(err) {
+					accounts[index].Skipped = true
+					accounts[index].SkipReason = "forbidden"
+					if errors.Is(err, gemini.ErrAccountRestricted) {
+						accounts[index].SkipReason = "restricted"
+					}
+				}
 				accounts[index].Error = logging.SanitizeError(err.Error())
 				return
 			}
@@ -1337,6 +1437,8 @@ func (e *accountEntry) status(now time.Time) AccountStatus {
 		Proxy: proxypool.Redact(e.Info.Proxy), ProxySource: e.Info.ProxySource, Models: []string{}, ConsecutiveFails: e.ConsecutiveFails, LastError: e.LastError,
 		LastUsed: timePointer(e.LastUsed), ReadyAt: timePointer(e.ReadyAt), LastErrorAt: timePointer(e.LastErrorAt),
 		CustomLabel: e.Info.CustomLabel, MaxConcurrency: e.Info.MaxConcurrency,
+		CapacityTier: e.capacityTier(now), Restricted: e.restricted,
+		Forbidden: e.Info.Forbidden, ForbiddenReason: e.Info.ForbiddenReason,
 	}
 	switch e.Info.ProxySource {
 	case "fixed":

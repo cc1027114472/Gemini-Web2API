@@ -1556,3 +1556,13 @@ func retryableProtocolError(message string, cause error) *ProtocolError {
 func IsAuthenticationError(err error) bool {
 	return errors.Is(err, ErrSignedOut) || isAuthenticationError(err)
 }
+
+// IsForbiddenError 判断错误是否表示账号被上游判定为无权限，用于跳过自动刷新用量并记录受限状态；
+// HTTP 403 中的出口 IP 限制（1060）与账号不支持该模型/功能（1061）不属于无权限
+func IsForbiddenError(err error) bool {
+	if errors.Is(err, ErrAccountRestricted) {
+		return true
+	}
+	var protocolErr *ProtocolError
+	return errors.As(err, &protocolErr) && protocolErr.HTTPStatus == http.StatusForbidden && protocolErr.Code != 1060 && protocolErr.Code != 1061
+}
