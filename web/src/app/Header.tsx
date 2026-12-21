@@ -1,5 +1,17 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Info, Languages, LogOut, Menu, Minus, Moon, RefreshCw, Square, Sun, X } from 'lucide-react'
+import {
+  Download,
+  Info,
+  Languages,
+  LogOut,
+  Menu,
+  Minus,
+  Moon,
+  RefreshCw,
+  Square,
+  Sun,
+  X,
+} from 'lucide-react'
 import { type ReactNode, useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 
@@ -180,6 +192,26 @@ export function Header({ minimal = false, onMenu }: { minimal?: boolean; onMenu?
       toast({ tone: 'error', title: m.refreshFailed, detail: error.message })
     },
   })
+  const diagnostics = useMutation({
+    mutationFn: () => api<Record<string, unknown>>('/api/diagnostics'),
+    onSuccess: (bundle) => {
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], {
+        type: 'application/json;charset=utf-8',
+      })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `g2a-diagnostics-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.json`
+      document.body.append(link)
+      link.click()
+      link.remove()
+      URL.revokeObjectURL(url)
+      toast({ tone: 'success', title: m.diagnosticsDone })
+    },
+    onError: (error) => {
+      toast({ tone: 'error', title: m.diagnosticsFailed, detail: error.message })
+    },
+  })
   const logout = useMutation({
     mutationFn: () => api('/api/auth/logout', { method: 'POST' }),
     onSuccess: async () => {
@@ -275,6 +307,20 @@ export function Header({ minimal = false, onMenu }: { minimal?: boolean; onMenu?
             }}
           >
             <Info size={18} aria-hidden />
+          </HeaderAction>
+        )}
+        {!minimal && (
+          <HeaderAction
+            label={m.diagnostics}
+            onClick={() => {
+              if (!diagnostics.isPending) diagnostics.mutate()
+            }}
+          >
+            <Download
+              size={18}
+              aria-hidden
+              className={diagnostics.isPending ? 'animate-pulse' : ''}
+            />
           </HeaderAction>
         )}
         {canLogout && (
