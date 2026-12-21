@@ -236,14 +236,36 @@ func (h *handler) logout(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
-// sameOrigin 报告浏览器请求的 Origin 与 Host 一致，非浏览器请求没有 Origin
+// sameOrigin 报告浏览器请求的 Origin 与 Host 一致，非浏览器请求没有 Origin。
+// 本机反向代理改写 Host 时，以它转发的 X-Forwarded-Host 作为浏览器实际访问的主机；
+// 只信任来自回环对端的该请求头，避免外部客户端伪造。
 func sameOrigin(request *http.Request) bool {
 	origin := request.Header.Get("Origin")
 	if origin == "" {
 		return true
 	}
 	parsed, err := url.Parse(origin)
-	return err == nil && strings.EqualFold(parsed.Host, request.Host)
+	if err != nil || parsed.Host == "" {
+		return false
+	}
+	if strings.EqualFold(parsed.Host, request.Host) {
+		return true
+	}
+	if !fromLoopbackPeer(request.RemoteAddr) {
+		return false
+	}
+	forwarded := strings.TrimSpace(strings.Split(request.Header.Get("X-Forwarded-Host"), ",")[0])
+	return forwarded != "" && strings.EqualFold(parsed.Host, forwarded)
+}
+
+// fromLoopbackPeer 报告请求的直连对端是否为回环地址（例如本机 nginx）。
+func fromLoopbackPeer(remoteAddr string) bool {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		host = remoteAddr
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // loopbackRequest 报告请求的客户端在本机且 Host 为回环地址，防止 DNS 重绑定；经本机反向代理转发的请求以它转发的来源地址为客户端
