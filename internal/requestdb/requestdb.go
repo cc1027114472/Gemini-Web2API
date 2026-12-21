@@ -79,7 +79,8 @@ CREATE TABLE IF NOT EXISTS requests (
  session_mode TEXT NOT NULL DEFAULT '', session_basis TEXT NOT NULL DEFAULT '', session_wait_ms INTEGER NOT NULL DEFAULT 0,
  session_wait_timed_out INTEGER NOT NULL DEFAULT 0, session_rebuilt INTEGER NOT NULL DEFAULT 0, session_rebuild_count INTEGER NOT NULL DEFAULT 0,
  session_rebuild_reason TEXT NOT NULL DEFAULT '', session_account_switched INTEGER NOT NULL DEFAULT 0,
- session_retry_count INTEGER NOT NULL DEFAULT 0, session_trimmed_tokens INTEGER NOT NULL DEFAULT 0);
+ session_retry_count INTEGER NOT NULL DEFAULT 0, session_trimmed_tokens INTEGER NOT NULL DEFAULT 0,
+ session_temp_promoted INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS requests_time ON requests(time);
 CREATE INDEX IF NOT EXISTS requests_model_time ON requests(model, time);
 CREATE INDEX IF NOT EXISTS requests_account_time ON requests(account, time);
@@ -434,12 +435,12 @@ func (store *Store) write(batch []write) (err error) {
 				return err
 			}
 			usage := usageOf(info)
-			result, err := tx.Exec(`INSERT OR IGNORE INTO requests (id,time,protocol,path,model,provider_model,response_id,account,status,state,duration_ms,first_event_ms,queue_ms,input_tokens,reasoning_tokens,reply_tokens,total_tokens,tool_calls,error,attempts,thinking,api_key,failure_source,session_mode,session_basis,session_wait_ms,session_wait_timed_out,session_rebuilt,session_rebuild_count,session_rebuild_reason,session_account_switched,session_retry_count,session_trimmed_tokens) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			result, err := tx.Exec(`INSERT OR IGNORE INTO requests (id,time,protocol,path,model,provider_model,response_id,account,status,state,duration_ms,first_event_ms,queue_ms,input_tokens,reasoning_tokens,reply_tokens,total_tokens,tool_calls,error,attempts,thinking,api_key,failure_source,session_mode,session_basis,session_wait_ms,session_wait_timed_out,session_rebuilt,session_rebuild_count,session_rebuild_reason,session_account_switched,session_retry_count,session_trimmed_tokens,session_temp_promoted) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 				info.ID, finishedAt(info).UnixMilli(), info.Protocol, info.Path, info.Model, info.ProviderModel, info.ResponseID,
 				info.Account, info.Status, info.State, info.DurationMS, info.FirstEventMS, info.QueueMS,
 				usage.InputTokens, usage.ReasoningTokens, usage.ReplyTokens, usage.TotalTokens, info.ToolCalls, info.Error, string(encoded), info.Thinking, info.APIKey, info.FailureSource,
 				info.SessionMode, info.SessionBasis, info.SessionWaitMS, boolInt(info.SessionWaitTimedOut), boolInt(info.SessionRebuilt), info.SessionRebuildCount,
-				info.SessionRebuildReason, boolInt(info.SessionSwitched), info.SessionRetryCount, info.SessionTrimmedTokens)
+				info.SessionRebuildReason, boolInt(info.SessionSwitched), info.SessionRetryCount, info.SessionTrimmedTokens, boolInt(info.SessionTempPromoted))
 			if err != nil {
 				return err
 			}

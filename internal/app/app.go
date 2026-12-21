@@ -25,6 +25,7 @@ import (
 	"github.com/Mag1cFall/Gemini-Web2API/internal/accounts"
 	"github.com/Mag1cFall/Gemini-Web2API/internal/adapter"
 	"github.com/Mag1cFall/Gemini-Web2API/internal/admin"
+	"github.com/Mag1cFall/Gemini-Web2API/internal/alerts"
 	"github.com/Mag1cFall/Gemini-Web2API/internal/auth"
 	"github.com/Mag1cFall/Gemini-Web2API/internal/balancer"
 	"github.com/Mag1cFall/Gemini-Web2API/internal/chromeauth"
@@ -389,11 +390,14 @@ func (instance *Instance) Serve(ctx context.Context) error {
 			}
 		}()
 	}
+	alertOptions := alerts.LoadOptions()
+	alertNotifier := alerts.NewNotifier(alerts.LoadNotifyConfig())
 	server := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: compressAdmin(NewRouter(Deps{
 		Pool: pool, Store: store, APIKey: settings.APIKey,
 		Admin: &admin.Deps{
 			Pool: pool, Accounts: manager, Store: store, Settings: settings, Version: Version(), StartedAt: started,
 			ListenAddr: listener.Addr().String(), ReservedListen: instance.reserved, DataDir: workDir, Desktop: instance.desktop, PickPath: instance.pickPath, Updates: updater, Stopping: shuttingDown,
+			Notifier: alertNotifier,
 		},
 	}))}
 	server.RegisterOnShutdown(func() { close(shuttingDown) })
@@ -402,6 +406,9 @@ func (instance *Instance) Serve(ctx context.Context) error {
 	cleanupContext, stopCleanup := context.WithCancel(ctx)
 	defer stopCleanup()
 	go adapter.CleanupTemporaryChats(cleanupContext, pool)
+	go alertNotifier.Run(cleanupContext, func(ctx context.Context) []alerts.Alert {
+		return alerts.Evaluate(ctx, pool, store, time.Now(), alertOptions)
+	})
 	adminURL := AdminURL(listener.Addr().String())
 	if instance.onCounts != nil {
 		instance.onCounts(func() (int, int) {

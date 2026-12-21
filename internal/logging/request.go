@@ -99,19 +99,21 @@ type RequestInfo struct {
 	Error               string    `json:"error,omitempty"`
 	FailureSource       string    `json:"failure_source,omitempty"`
 	// 会话路由诊断：模式、判定依据、绑定等待、重建与换号情况
-	SessionMode          string    `json:"session_mode,omitempty"`
-	SessionBasis         string    `json:"session_basis,omitempty"`
-	SessionWaitMS        int64     `json:"session_wait_ms,omitempty"`
-	SessionWaitTimedOut  bool      `json:"session_wait_timed_out,omitempty"`
-	SessionRebuilt       bool      `json:"session_rebuilt,omitempty"`
-	SessionRebuildCount  int       `json:"session_rebuild_count,omitempty"`
-	SessionRebuildReason string    `json:"session_rebuild_reason,omitempty"`
-	SessionSwitched      bool      `json:"session_account_switched,omitempty"`
-	SessionRetryCount    int       `json:"session_retry_count,omitempty"`
-	SessionTrimmedTokens int       `json:"session_trimmed_tokens,omitempty"`
-	Attempts             []Attempt `json:"attempts,omitempty"`
-	UpstreamBytes        int64     `json:"upstream_bytes,omitempty"`
-	Heartbeats           int       `json:"heartbeats,omitempty"`
+	SessionMode          string `json:"session_mode,omitempty"`
+	SessionBasis         string `json:"session_basis,omitempty"`
+	SessionWaitMS        int64  `json:"session_wait_ms,omitempty"`
+	SessionWaitTimedOut  bool   `json:"session_wait_timed_out,omitempty"`
+	SessionRebuilt       bool   `json:"session_rebuilt,omitempty"`
+	SessionRebuildCount  int    `json:"session_rebuild_count,omitempty"`
+	SessionRebuildReason string `json:"session_rebuild_reason,omitempty"`
+	SessionSwitched      bool   `json:"session_account_switched,omitempty"`
+	SessionRetryCount    int    `json:"session_retry_count,omitempty"`
+	SessionTrimmedTokens int    `json:"session_trimmed_tokens,omitempty"`
+	// SessionTempPromoted 表示本轮把此前无状态单轮的临时网页会话转为正式会话
+	SessionTempPromoted bool      `json:"session_temp_promoted,omitempty"`
+	Attempts            []Attempt `json:"attempts,omitempty"`
+	UpstreamBytes       int64     `json:"upstream_bytes,omitempty"`
+	Heartbeats          int       `json:"heartbeats,omitempty"`
 }
 
 // Request 跟踪一次公开 API 请求从进入服务到结束的全部阶段
@@ -618,6 +620,16 @@ func (r *Request) MarkSessionSwitched() {
 	}
 	r.mu.Lock()
 	r.info.SessionSwitched = true
+	r.mu.Unlock()
+}
+
+// MarkSessionTempPromoted 记录本轮把临时网页会话转为正式会话
+func (r *Request) MarkSessionTempPromoted() {
+	if r = r.self(); r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.info.SessionTempPromoted = true
 	r.mu.Unlock()
 }
 

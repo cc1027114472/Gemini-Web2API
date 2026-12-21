@@ -15,6 +15,7 @@ import (
 
 	"github.com/Mag1cFall/Gemini-Web2API/internal/accounts"
 	"github.com/Mag1cFall/Gemini-Web2API/internal/adapter"
+	"github.com/Mag1cFall/Gemini-Web2API/internal/alerts"
 	"github.com/Mag1cFall/Gemini-Web2API/internal/balancer"
 	"github.com/Mag1cFall/Gemini-Web2API/internal/gemini"
 	"github.com/Mag1cFall/Gemini-Web2API/internal/logging"
@@ -41,6 +42,8 @@ type Deps struct {
 	Updates  UpdateService
 	// Stopping 在服务开始停机时关闭，已打开的事件流随之结束
 	Stopping <-chan struct{}
+	// Notifier 是 Webhook/Telegram 告警通知器，未配置通知渠道时仍可用于展示状态
+	Notifier *alerts.Notifier
 }
 
 type handler struct {
@@ -111,9 +114,12 @@ func Mount(router *gin.Engine, deps Deps) {
 	})
 	api.GET("/sessions", func(c *gin.Context) { c.JSON(http.StatusOK, adapter.SessionInventory(h.Pool)) })
 	api.GET("/diagnostics", h.diagnostics)
+	api.GET("/alerts", h.alertsSnapshot)
+	api.POST("/alerts/test", h.testAlert)
 	api.DELETE("/sessions/:id", h.releaseSession)
 	api.POST("/sessions/:id/rebuild", h.rebuildSession)
 	api.POST("/requests/:id/cancel", h.cancelRequest)
+	api.GET("/requests/:id", h.requestTrace)
 	api.GET("/requests/:id/body", requestdb.BodyHandler(deps.Store))
 	api.GET("/logs", requestdb.LogsHandler(deps.Store))
 	api.DELETE("/logs", func(c *gin.Context) {

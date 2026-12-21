@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   Download,
+  ExternalLink,
   Info,
   Languages,
   LogOut,
@@ -307,6 +308,20 @@ export function Header({ minimal = false, onMenu }: { minimal?: boolean; onMenu?
             }}
           >
             <Info size={18} aria-hidden />
+          </HeaderAction>
+        )}
+        {!minimal && !isDesktop && (
+          <HeaderAction
+            label={m.openPanel}
+            onClick={() => {
+              window.open(
+                window.location.protocol + '//' + window.location.hostname + ':8080/',
+                '_blank',
+                'noopener,noreferrer',
+              )
+            }}
+          >
+            <ExternalLink size={18} aria-hidden />
           </HeaderAction>
         )}
         {!minimal && (

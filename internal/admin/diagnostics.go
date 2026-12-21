@@ -2,7 +2,6 @@
 package admin
 
 import (
-	"fmt"
 	"net/http"
 	"regexp"
 	"runtime"
@@ -10,16 +9,14 @@ import (
 	"time"
 
 	"github.com/Mag1cFall/Gemini-Web2API/internal/adapter"
+	"github.com/Mag1cFall/Gemini-Web2API/internal/alerts"
 	"github.com/Mag1cFall/Gemini-Web2API/internal/logging"
+	"github.com/Mag1cFall/Gemini-Web2API/internal/requestdb"
 	"github.com/gin-gonic/gin"
 )
 
 // diagnosticAlert 是诊断包与面板告警栏共用的一条告警
-type diagnosticAlert struct {
-	Level   string `json:"level"`
-	Code    string `json:"code"`
-	Message string `json:"message"`
-}
+type diagnosticAlert = alerts.Alert
 
 type diagnosticRuntime struct {
 	GoVersion string `json:"go_version"`
@@ -82,23 +79,74 @@ type diagnosticFailure struct {
 	SessionRebuildReason string    `json:"session_rebuild_reason,omitempty"`
 }
 
-// diagnosticBundle 是脱敏诊断包：只包含运行状态、聚合指标、配置开关与脱敏后的最近失败摘要，
-// 不包含 API Key、Cookie、密码、代理地址、账号邮箱或原始请求正文
+// diagnosticLog 是脱敏后的最近日志摘要
+type diagnosticLog struct {
+	At        time.Time `json:"at"`
+	Level     string    `json:"level"`
+	Source    string    `json:"source,omitempty"`
+	RequestID string    `json:"request_id,omitempty"`
+	Text      string    `json:"text"`
+}
+
+// diagnosticAttempt 是请求链路中一次未成功的上游尝试摘要
+type diagnosticAttempt struct {
+	Account    string `json:"account,omitempty"`
+	Status     int    `json:"status,omitempty"`
+	Error      string `json:"error,omitempty"`
+	DurationMS int64  `json:"duration_ms,omitempty"`
+	Hedge      bool   `json:"hedge,omitempty"`
+	Superseded bool   `json:"superseded,omitempty"`
+}
+
+// diagnosticTrace 是最近请求的脱敏链路摘要
+type diagnosticTrace struct {
+	ID                   string              `json:"id"`
+	At                   time.Time           `json:"at"`
+	Model                string              `json:"model,omitempty"`
+	Protocol             string              `json:"protocol,omitempty"`
+	State                string              `json:"state"`
+	Status               int                 `json:"status,omitempty"`
+	DurationMS           int64               `json:"duration_ms,omitempty"`
+	FirstEventMS         int64               `json:"first_event_ms,omitempty"`
+	ToolCalls            int                 `json:"tool_calls,omitempty"`
+	FinishReason         string              `json:"finish_reason,omitempty"`
+	Error                string              `json:"error,omitempty"`
+	SessionMode          string              `json:"session_mode,omitempty"`
+	SessionBasis         string              `json:"session_basis,omitempty"`
+	SessionWaitMS        int64               `json:"session_wait_ms,omitempty"`
+	SessionWaitTimedOut  bool                `json:"session_wait_timed_out,omitempty"`
+	SessionRebuilt       bool                `json:"session_rebuilt,omitempty"`
+	SessionRebuildCount  int                 `json:"session_rebuild_count,omitempty"`
+	SessionRebuildReason string              `json:"session_rebuild_reason,omitempty"`
+	SessionSwitched      bool                `json:"session_account_switched,omitempty"`
+	SessionRetryCount    int                 `json:"session_retry_count,omitempty"`
+	SessionTrimmedTokens int                 `json:"session_trimmed_tokens,omitempty"`
+	SessionTempPromoted  bool                `json:"session_temp_promoted,omitempty"`
+	Attempts             []diagnosticAttempt `json:"attempts,omitempty"`
+}
+
+// diagnosticBundle 是脱敏诊断包：包含运行状态、聚合指标、配置开关、告警规则、
+// 脱敏最近日志、最近失败与请求链路摘要，不包含 API Key、Cookie、密码、代理地址、账号邮箱或原始请求正文
 type diagnosticBundle struct {
-	GeneratedAt    time.Time            `json:"generated_at"`
-	Runtime        diagnosticRuntime    `json:"runtime"`
-	Service        diagnosticService    `json:"service"`
-	Pool           diagnosticPool       `json:"pool"`
-	Sessions       adapter.SessionStats `json:"sessions"`
-	Config         diagnosticConfig     `json:"config"`
-	Alerts         []diagnosticAlert    `json:"alerts"`
-	RecentFailures []diagnosticFailure  `json:"recent_failures"`
-	Redaction      []string             `json:"redaction"`
+	GeneratedAt    time.Time                  `json:"generated_at"`
+	Runtime        diagnosticRuntime          `json:"runtime"`
+	Service        diagnosticService          `json:"service"`
+	Pool           diagnosticPool             `json:"pool"`
+	Sessions       adapter.SessionStats       `json:"sessions"`
+	Config         diagnosticConfig           `json:"config"`
+	AlertRules     alerts.Options             `json:"alert_rules"`
+	Alerts         []diagnosticAlert          `json:"alerts"`
+	Notifications  *alerts.NotificationStatus `json:"notifications,omitempty"`
+	RecentFailures []diagnosticFailure        `json:"recent_failures"`
+	RecentLogs     []diagnosticLog            `json:"recent_logs"`
+	RecentTraces   []diagnosticTrace          `json:"recent_traces"`
+	Redaction      []string                   `json:"redaction"`
 }
 
 var (
-	diagnosticQuery  = regexp.MustCompile(`(?i)\b(key|token|password|passwd|cookie|authorization|account)=([^&\s]+)`)
+	diagnosticQuery  = regexp.MustCompile(`(?i)\b(api[_-]?key|key|token|password|passwd|cookie|authorization|account)=([^&\s]+)`)
 	diagnosticBearer = regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._\-]+`)
+	diagnosticURL    = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)([^:@/\s]+):([^@/\s]*)@`)
 	diagnosticToken  = regexp.MustCompile(`(?i)\b(?:sk|adm|AIza)[A-Za-z0-9_\-\.]{8,}`)
 	diagnosticEmail  = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
 )
@@ -107,6 +155,7 @@ var (
 func redactDiagnostic(text string) string {
 	text = diagnosticQuery.ReplaceAllString(text, "$1=<redacted>")
 	text = diagnosticBearer.ReplaceAllString(text, "Bearer <redacted>")
+	text = diagnosticURL.ReplaceAllString(text, "$1<redacted>@")
 	text = diagnosticToken.ReplaceAllString(text, "<redacted>")
 	text = diagnosticEmail.ReplaceAllString(text, "<email>")
 	runes := []rune(text)
@@ -125,50 +174,12 @@ func (h *handler) diagnostics(c *gin.Context) {
 	pool := h.Pool.Status()
 	view := h.Settings.View()
 	inventory := adapter.SessionInventory(h.Pool)
-	blocked := 0
-	for _, session := range inventory.Sessions {
-		if session.Blocked {
-			blocked++
-		}
-	}
-	alerts := make([]diagnosticAlert, 0)
-	if !pool.Ready() {
-		alerts = append(alerts, diagnosticAlert{Level: "critical", Code: "no_ready_account", Message: "没有可调度的账号或访客会话"})
-	}
-	if pool.Available == 0 && pool.CoolingDown > 0 {
-		alerts = append(alerts, diagnosticAlert{Level: "critical", Code: "all_accounts_cooling", Message: fmt.Sprintf("全部 %d 个账号处于冷却，当前无可用账号", pool.CoolingDown)})
-	} else if pool.CoolingDown > 0 {
-		alerts = append(alerts, diagnosticAlert{Level: "warn", Code: "accounts_cooling", Message: fmt.Sprintf("%d 个账号冷却中，池内仍可用 %d 个", pool.CoolingDown, pool.Available)})
-	}
-	if pool.AuthRequired > 0 {
-		alerts = append(alerts, diagnosticAlert{Level: "warn", Code: "accounts_auth_required", Message: fmt.Sprintf("%d 个账号需要重新登录", pool.AuthRequired)})
-	}
-	if pool.Unavailable > 0 {
-		alerts = append(alerts, diagnosticAlert{Level: "warn", Code: "accounts_unavailable", Message: fmt.Sprintf("%d 个账号当前不可用", pool.Unavailable)})
-	}
-	if blocked > 0 {
-		alerts = append(alerts, diagnosticAlert{Level: "warn", Code: "session_bindings_blocked", Message: fmt.Sprintf("%d 个自动会话因绑定账号不可调度而阻塞", blocked)})
-	}
-	if stats := inventory.Stats; stats.WaitTimeouts > 0 {
-		rate := 0.0
-		if total := stats.StickyRequests + stats.AffinityRequests; total > 0 {
-			rate = float64(stats.WaitTimeouts) / float64(total) * 100
-		}
-		level := "info"
-		if stats.WaitTimeouts >= 3 && rate >= 10 {
-			level = "warn"
-		}
-		alerts = append(alerts, diagnosticAlert{Level: level, Code: "session_wait_timeouts", Message: fmt.Sprintf("绑定等待超时换号 %d 次（占粘性/亲和请求 %.1f%%）", stats.WaitTimeouts, rate)})
-	}
+	alertRules := alerts.LoadOptions()
+	activeAlerts := alerts.Evaluate(c.Request.Context(), h.Pool, h.Store, time.Now(), alertRules)
 	recent := logging.RecentRequests()
 	failures := make([]diagnosticFailure, 0)
-	failedCount := 0
 	for _, item := range recent {
-		if item.State != logging.StateFailed {
-			continue
-		}
-		failedCount++
-		if len(failures) >= 5 {
+		if item.State != logging.StateFailed || len(failures) >= 5 {
 			continue
 		}
 		message := item.Error
@@ -181,8 +192,41 @@ func (h *handler) diagnostics(c *gin.Context) {
 			SessionWaitTimedOut: item.SessionWaitTimedOut, SessionRebuildReason: item.SessionRebuildReason,
 		})
 	}
-	if len(recent) >= 5 && failedCount*100/len(recent) >= 30 {
-		alerts = append(alerts, diagnosticAlert{Level: "warn", Code: "recent_failure_rate", Message: fmt.Sprintf("最近 %d 个请求中失败 %d 个", len(recent), failedCount)})
+	recentLogs := make([]diagnosticLog, 0)
+	recentTraces := make([]diagnosticTrace, 0)
+	if h.Store != nil {
+		now := time.Now()
+		if page, err := h.Store.Logs(c.Request.Context(), requestdb.LogQuery{From: now.Add(-24 * time.Hour), To: now.Add(time.Minute), Limit: 20}); err == nil {
+			for _, entry := range page.Items {
+				requestID := ""
+				if entry.Request != nil {
+					requestID = entry.Request.ID
+				}
+				recentLogs = append(recentLogs, diagnosticLog{At: entry.Time, Level: entry.Level, Source: entry.Source, RequestID: requestID, Text: redactDiagnostic(entry.Event.Text())})
+			}
+		}
+	}
+	for _, item := range recent {
+		if len(recentTraces) >= 5 {
+			break
+		}
+		trace := diagnosticTrace{
+			ID: item.ID, At: item.StartedAt, Model: item.Model, Protocol: item.Protocol, State: item.State,
+			Status: item.Status, DurationMS: item.DurationMS, FirstEventMS: item.FirstEventMS, ToolCalls: item.ToolCalls,
+			FinishReason: item.FinishReason, Error: redactDiagnostic(item.Error),
+			SessionMode: item.SessionMode, SessionBasis: item.SessionBasis, SessionWaitMS: item.SessionWaitMS,
+			SessionWaitTimedOut: item.SessionWaitTimedOut, SessionRebuilt: item.SessionRebuilt,
+			SessionRebuildCount: item.SessionRebuildCount, SessionRebuildReason: item.SessionRebuildReason,
+			SessionSwitched: item.SessionSwitched, SessionRetryCount: item.SessionRetryCount,
+			SessionTrimmedTokens: item.SessionTrimmedTokens, SessionTempPromoted: item.SessionTempPromoted,
+		}
+		for _, attempt := range item.Attempts {
+			trace.Attempts = append(trace.Attempts, diagnosticAttempt{
+				Account: redactDiagnostic(attempt.Account), Status: attempt.Status, Error: redactDiagnostic(attempt.Error),
+				DurationMS: attempt.DurationMS, Hedge: attempt.Hedge, Superseded: attempt.Superseded,
+			})
+		}
+		recentTraces = append(recentTraces, trace)
 	}
 	invalid := make([]string, 0, len(view.Invalid))
 	for _, item := range view.Invalid {
@@ -212,11 +256,16 @@ func (h *handler) diagnostics(c *gin.Context) {
 			RequestBodyLog: view.RequestBodyLog, AdminAuthEnabled: view.AdminAuthEnabled, RestartRequired: view.RestartRequired,
 			InvalidKeys: invalid,
 		},
-		Alerts: alerts, RecentFailures: failures,
+		AlertRules: alertRules, Alerts: activeAlerts, RecentFailures: failures,
+		RecentLogs: recentLogs, RecentTraces: recentTraces,
 		Redaction: []string{
 			"不包含 API Key、Cookie、密码、代理地址、账号邮箱与请求正文",
-			"最近失败摘要已屏蔽邮箱、Bearer 令牌、sk-/adm-/AIza 前缀密钥与 key/token/password/cookie/account 参数",
+			"最近失败、最近日志与请求链路摘要已屏蔽邮箱、Bearer 令牌、sk-/adm-/AIza 前缀密钥与 key/token/password/cookie/account 参数",
 		},
+	}
+	if h.Notifier != nil {
+		status := h.Notifier.Status()
+		bundle.Notifications = &status
 	}
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, bundle)

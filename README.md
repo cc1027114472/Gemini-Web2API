@@ -353,8 +353,9 @@ GET  /readyz
 
 浏览器打开 `http://127.0.0.1:8007/` 进入管理端，页面使用 `/api/*` 接口。
 
-- **运行监控、Playground 与接入指南**：公开面板的“运行监控”按 1 小时 / 6 小时 / 24 小时 / 7 天展示请求成功率、Token、首事件与队列延迟、等效成本及模型/账号排行，带自动刷新与 CSV 导出；“Playground”支持多对话保存、SSE 流式回复、思考过程、联网搜索、思考强度、系统提示词、Token 用量与停止/重新生成；“接入指南”可按模型生成 Claude Code / Codex / OpenCode / OpenAI SDK / Gemini SDK / curl 配置并直接测试连接
-- **告警与脱敏诊断包**：公开面板顶部汇总无就绪账号、冷却、待重登、连续报错、会话阻塞与绑定等待超时等告警；`GET /api/diagnostics` 返回版本、运行环境、池/会话聚合指标、安全配置开关与脱敏后的最近失败摘要，不包含 API Key、Cookie、密码、代理地址、账号邮箱与请求正文，公开面板与内嵌管理端标题栏均可一键下载
+- **运行监控、Playground 2.0 与接入指南**：公开面板的“运行监控”按 1 小时 / 6 小时 / 24 小时 / 7 天展示请求成功率、Token、首事件与队列延迟、等效成本及模型/账号排行，带自动刷新与 CSV 导出；“Playground”支持多对话保存、SSE 流式回复、可见思考摘要、联网搜索、思考强度、系统提示词、Token 用量、停止/重新生成、工具定义与模拟工具结果续测，并在每轮回复下方显示路由模式、账号、是否续接/重建/换号、临时会话是否转正、等待、重试、裁剪与请求 ID（仅展示可见思考摘要与工具状态，不展示隐藏思维链）；“接入指南”可按模型生成 Claude Code / Codex / OpenCode / OpenAI SDK / Gemini SDK / curl 配置并直接测试连接
+- **告警、通知与脱敏诊断包**：公开面板顶部与 `GET /api/alerts` 汇总无就绪账号、可用账号偏低、冷却、待重登、连续报错、会话阻塞、绑定等待超时、429 激增、最近失败率与会话重建率过高告警，阈值可通过 `ALERT_*` 环境变量调整；配置 `ALERT_WEBHOOK_URL` 或 Telegram Bot 后可推送告警，并可在诊断包弹窗中发送测试通知；`GET /api/requests/:id` 可查询单次请求的完整路由与尝试链路；`GET /api/diagnostics` 返回版本、运行环境、池/会话聚合指标、安全配置开关、告警规则与通知状态、脱敏后的最近失败摘要、最近日志与请求链路摘要，不包含 API Key、Cookie、密码、代理地址、账号邮箱与请求正文，公开面板与内嵌管理端标题栏均可一键下载
+- **统一两个界面**：公开面板（8080）负责账号池、会话中心、请求中心、运行监控、Playground 与告警，内嵌管理端（8007）保留完整配置、日志与用量；两端共享 `user_theme` 明暗主题并在顶部提供互相打开入口
 - **自动会话观测与设置**：公开面板的“会话中心”列出活跃网页会话、账号、模型、轮次、上下文、临时/正式、绑定阻塞与到期时间，可筛选、释放（解除绑定）或重建（保留绑定、下一轮按完整历史重建），并查看活跃会话、粘性命中、重建率、等待超时与平均等待；`GET /api/sessions` 返回同一份数据，“请求中心”与请求详情展示路由模式、判定依据、绑定等待、原号重试、会话重建原因、换号与裁剪 token，并对失败原因给出通俗解释，诊断字段写入请求账本并随 CSV 导出；“自动会话”设置可热更新 `GEMINI_CONTINUE_SESSION`、`STICKY_WAIT_TIMEOUT`、`STICKY_JITTER` 与 `REBUILD_MAX_TOKENS`，带时长/非负整数校验与环境变量锁定提示
 - **接入**：“接入”页列出三种协议的 base URL，并按所选模型给出 Claude Code、Codex、OpenCode、OpenClaw、omp、Magpie、Cherry Studio、SillyTavern 与 curl 的现成配置，以及可以直接复制给 Claude Code、Codex 等 AI 代理的接入指令；“连通测试”用所选 API key 读取模型列表并向所选模型发一条最短的请求，逐条显示结果、耗时与错误原因
 - **导入账号**：支持从本机 Chrome、开启远程调试端口的指纹浏览器（自动扫描本机端口或手动填写地址，兼容 Chromium CDP 与 Firefox WebDriver BiDi，只读取 Google 的 Cookie）、粘贴 Cookie 或远程配对导入；指纹浏览器与 Cookie 导入自动识别其中登录的账号，勾选后导入；导入在服务端后台运行，离开页面后继续，页面显示每个账号的进度与失败原因；已导入的账号重新导入时沿用停用状态，代理一栏留空时沿用原有固定代理
@@ -430,6 +431,16 @@ OpenAI SDK 的 base URL 使用 `http://127.0.0.1:8007/v1`；Claude 和 Google Ge
 | `ADMIN_AUTH_ENABLED` | 管理端登录 | `false` |
 | `ADMIN_USERNAME` | 管理端用户名 | `admin` |
 | `ADMIN_PASSWORD` | 管理端密码 | 空 |
+| `ALERT_MIN_AVAILABLE` | 可用账号低于该值时触发告警 | `2` |
+| `ALERT_RATE_LIMIT_THRESHOLD` | 告警窗口内 429/503 次数达到该值触发告警 | `5` |
+| `ALERT_RATE_LIMIT_WINDOW` | 429/503 告警统计窗口 | `5m` |
+| `ALERT_FAILURE_RATE` | 最近请求失败率告警阈值（0–1） | `0.3` |
+| `ALERT_REBUILD_RATE` | 会话重建率告警阈值（0–1） | `0.2` |
+| `ALERT_WEBHOOK_URL` | 告警 Webhook 地址；接收含 `text` 与 `alerts` 的 JSON | 空 |
+| `ALERT_TELEGRAM_BOT_TOKEN` | 告警 Telegram Bot Token | 空 |
+| `ALERT_TELEGRAM_CHAT_ID` | 告警 Telegram Chat ID | 空 |
+| `ALERT_INTERVAL` | 告警评估与推送检查间隔 | `30s` |
+| `ALERT_REPEAT` | 同一告警重复推送最小间隔 | `30m` |
 | `API_KEY_ACCOUNTS` | API key 可用的账号，每项 `key:账号\|账号`，多项用逗号分隔 | 空 |
 | `ACCOUNT_ORDER` | `fill-first` 在上下文窗口相同的账号中依次使用的账号 ID，多个用逗号分隔 | 空 |
 | `MODEL_ACCOUNTS` | 模型可用的账号，每项 `模型 ID:账号\|账号`，多项用逗号分隔 | 空 |

@@ -13,9 +13,9 @@ import (
 )
 
 func TestRedactDiagnosticMasksSecrets(t *testing.T) {
-	input := "upstream failed for alice@example.com Authorization: Bearer abc.def-123 key=sk-secret123456789 account=acc-123 cookie=abc=def"
+	input := "upstream failed for alice@example.com Authorization: Bearer abc.def-123 key=sk-secret123456789 api_key=customsecret account=acc-123 cookie=abc=def proxy=http://user:pass@proxy.example:8080"
 	got := redactDiagnostic(input)
-	for _, leak := range []string{"alice@example.com", "abc.def-123", "sk-secret123456789", "acc-123", "abc=def"} {
+	for _, leak := range []string{"alice@example.com", "abc.def-123", "sk-secret123456789", "customsecret", "acc-123", "abc=def", "user:pass"} {
 		if strings.Contains(got, leak) {
 			t.Fatalf("redacted text still contains %q: %s", leak, got)
 		}
@@ -42,7 +42,7 @@ func TestDiagnosticsReturnsRedactedBundle(t *testing.T) {
 	if err := json.Unmarshal(recorder.Body.Bytes(), &raw); err != nil {
 		t.Fatalf("invalid json: %v", err)
 	}
-	for _, key := range []string{"generated_at", "runtime", "service", "pool", "sessions", "config", "alerts", "recent_failures", "redaction"} {
+	for _, key := range []string{"generated_at", "runtime", "service", "pool", "sessions", "config", "alert_rules", "alerts", "recent_failures", "recent_logs", "recent_traces", "redaction"} {
 		if _, ok := raw[key]; !ok {
 			t.Fatalf("missing bundle field %q", key)
 		}

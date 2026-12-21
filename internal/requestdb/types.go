@@ -188,6 +188,7 @@ type UsageRecord struct {
 	SessionSwitched      bool   `json:"session_account_switched,omitempty"`
 	SessionRetryCount    int    `json:"session_retry_count,omitempty"`
 	SessionTrimmedTokens int    `json:"session_trimmed_tokens,omitempty"`
+	SessionTempPromoted  bool   `json:"session_temp_promoted,omitempty"`
 }
 
 // UsageRecordPage 是按完成时间倒序的一页请求记录，NextCursor 为空表示没有更早的记录

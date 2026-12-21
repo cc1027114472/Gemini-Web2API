@@ -17,7 +17,7 @@ const recordColumns = `r.id, r.response_id, r.time, r.protocol, r.path, r.model,
  r.duration_ms, r.first_event_ms, r.queue_ms, r.input_tokens, r.reasoning_tokens, r.reply_tokens, r.total_tokens,
  r.tool_calls, r.error, r.failure_source, r.attempts, r.thinking, EXISTS(SELECT 1 FROM request_bodies b WHERE b.id = r.id),
  r.session_mode, r.session_basis, r.session_wait_ms, r.session_wait_timed_out, r.session_rebuilt, r.session_rebuild_count,
- r.session_rebuild_reason, r.session_account_switched, r.session_retry_count, r.session_trimmed_tokens`
+ r.session_rebuild_reason, r.session_account_switched, r.session_retry_count, r.session_trimmed_tokens, r.session_temp_promoted`
 
 // searchColumns 是关键字匹配的请求记录列
 var searchColumns = []string{"id", "response_id", "model", "provider_model", "account", "error"}
@@ -51,16 +51,16 @@ func scanRecord(rows *sql.Rows) (UsageRecord, error) {
 	var record UsageRecord
 	var at int64
 	var attempts string
-	var waitTimedOut, rebuilt, switched int
+	var waitTimedOut, rebuilt, switched, promoted int
 	err := rows.Scan(&record.ID, &record.ResponseID, &at, &record.Protocol, &record.Path, &record.Model, &record.ProviderModel,
 		&record.Account, &record.APIKey, &record.APIKeyLabel, &record.Status, &record.State, &record.DurationMS, &record.FirstEventMS, &record.QueueMS, &record.InputTokens,
 		&record.ReasoningTokens, &record.ReplyTokens, &record.TotalTokens, &record.ToolCalls, &record.Error, &record.FailureSource, &attempts, &record.Thinking, &record.HasBody,
 		&record.SessionMode, &record.SessionBasis, &record.SessionWaitMS, &waitTimedOut, &rebuilt, &record.SessionRebuildCount,
-		&record.SessionRebuildReason, &switched, &record.SessionRetryCount, &record.SessionTrimmedTokens)
+		&record.SessionRebuildReason, &switched, &record.SessionRetryCount, &record.SessionTrimmedTokens, &promoted)
 	if err != nil {
 		return record, err
 	}
-	record.SessionWaitTimedOut, record.SessionRebuilt, record.SessionSwitched = waitTimedOut != 0, rebuilt != 0, switched != 0
+	record.SessionWaitTimedOut, record.SessionRebuilt, record.SessionSwitched, record.SessionTempPromoted = waitTimedOut != 0, rebuilt != 0, switched != 0, promoted != 0
 	record.Time = time.UnixMilli(at).UTC()
 	if err := json.Unmarshal([]byte(attempts), &record.Attempts); err != nil {
 		return record, err
@@ -75,6 +75,24 @@ const exportPageSize = 1000
 func (store *Store) Records(ctx context.Context, query UsageRecordQuery) (UsageRecordPage, error) {
 	store.flush()
 	return store.recordPage(ctx, query)
+}
+
+// Request 按请求 ID 读取一条已落盘的请求记录
+func (store *Store) Request(ctx context.Context, id string) (UsageRecord, bool, error) {
+	store.flush()
+	rows, err := store.reads.QueryContext(ctx, `SELECT `+recordColumns+` FROM requests r LEFT JOIN api_keys k ON k.id = r.api_key WHERE r.id = ?`, id)
+	if err != nil {
+		return UsageRecord{}, false, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return UsageRecord{}, false, rows.Err()
+	}
+	record, err := scanRecord(rows)
+	if err != nil {
+		return UsageRecord{}, false, err
+	}
+	return record, true, rows.Err()
 }
 
 // pageEnd 返回一页记录的时间上界，游标早于查询终点时收紧到游标所在毫秒，索引从游标位置开始扫描
@@ -125,7 +143,7 @@ var csvHeader = []string{
 	"time", "id", "response_id", "protocol", "path", "model", "provider_model", "thinking", "account", "api_key", "status", "state", "duration_ms",
 	"first_event_ms", "queue_ms", "input_tokens", "reasoning_tokens", "reply_tokens", "total_tokens", "tool_calls", "error", "attempts",
 	"session_mode", "session_basis", "session_wait_ms", "session_wait_timed_out", "session_rebuilt", "session_rebuild_count",
-	"session_rebuild_reason", "session_account_switched", "session_retry_count", "session_trimmed_tokens",
+	"session_rebuild_reason", "session_account_switched", "session_retry_count", "session_trimmed_tokens", "session_temp_promoted",
 }
 
 // boolText 把布尔值写成 CSV 中的 true 或 false
@@ -171,7 +189,7 @@ func (store *Store) ExportRecords(ctx context.Context, query UsageRecordQuery, o
 				csvText(record.Error), string(attempts),
 				record.SessionMode, record.SessionBasis, integer(record.SessionWaitMS), boolText(record.SessionWaitTimedOut),
 				boolText(record.SessionRebuilt), strconv.Itoa(record.SessionRebuildCount), csvText(record.SessionRebuildReason),
-				boolText(record.SessionSwitched), strconv.Itoa(record.SessionRetryCount), strconv.Itoa(record.SessionTrimmedTokens),
+				boolText(record.SessionSwitched), strconv.Itoa(record.SessionRetryCount), strconv.Itoa(record.SessionTrimmedTokens), boolText(record.SessionTempPromoted),
 			}); err != nil {
 				return err
 			}

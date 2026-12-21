@@ -1026,7 +1026,11 @@ func runGenerationWithClient(
 		if err := conversations.waitJitter(ctx, existingCID); err != nil {
 			return generationResult{}, err
 		}
+		promoted := conversations.isTemporary(existingCID)
 		conversations.retainTemporary(existingCID)
+		if promoted {
+			trace.MarkSessionTempPromoted()
+		}
 	}
 	prompt, files, err := prepare(client, continuation)
 	trace.SetMedia(len(files))
