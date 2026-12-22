@@ -4,6 +4,9 @@ export type RequestState = 'running' | 'completed' | 'tool_calls' | 'failed' | '
 // FinishedState 是已结束请求的状态
 export type FinishedState = Exclude<RequestState, 'running'>
 
+// ResponseSource 表示响应来自远端上游还是本地拦截
+export type ResponseSource = 'remote' | 'local'
+
 // RequestProtocol 是公开协议入口
 export type RequestProtocol =
   | 'chat'
@@ -68,6 +71,8 @@ export interface RequestInfo {
   account?: string
   stream: boolean
   status?: number
+  response_source?: ResponseSource
+  in_flight_peak?: number
   started_at: string
   duration_ms: number
   queue_ms?: number

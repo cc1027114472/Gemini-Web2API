@@ -157,6 +157,9 @@ type UsageRecord struct {
 	Time            time.Time         `json:"time"`
 	Protocol        string            `json:"protocol"`
 	Path            string            `json:"path"`
+	Method          string            `json:"method"`
+	ResponseSource  string            `json:"response_source,omitempty"`
+	InFlightPeak    int               `json:"in_flight_peak,omitempty"`
 	Model           string            `json:"model"`
 	ProviderModel   string            `json:"provider_model"`
 	Thinking        string            `json:"thinking"`

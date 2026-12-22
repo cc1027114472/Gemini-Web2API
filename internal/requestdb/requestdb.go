@@ -71,6 +71,7 @@ var rollupTables = []string{"hours", "days"}
 const schema = `
 CREATE TABLE IF NOT EXISTS requests (
  id TEXT PRIMARY KEY, time INTEGER NOT NULL, protocol TEXT NOT NULL, path TEXT NOT NULL,
+ method TEXT NOT NULL DEFAULT '', response_source TEXT NOT NULL DEFAULT '', in_flight_peak INTEGER NOT NULL DEFAULT 0,
  model TEXT NOT NULL, provider_model TEXT NOT NULL, response_id TEXT NOT NULL, account TEXT NOT NULL,
  status INTEGER NOT NULL, state TEXT NOT NULL, duration_ms INTEGER NOT NULL, first_event_ms INTEGER NOT NULL, queue_ms INTEGER NOT NULL,
  input_tokens INTEGER NOT NULL, reasoning_tokens INTEGER NOT NULL, reply_tokens INTEGER NOT NULL,
@@ -86,6 +87,7 @@ CREATE INDEX IF NOT EXISTS requests_model_time ON requests(model, time);
 CREATE INDEX IF NOT EXISTS requests_account_time ON requests(account, time);
 CREATE INDEX IF NOT EXISTS requests_state_time ON requests(state, time);
 CREATE TABLE IF NOT EXISTS api_keys (id TEXT PRIMARY KEY, mask TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS hours (` + rollupColumns + `) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS days (` + rollupColumns + `) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS request_bodies (
@@ -172,6 +174,9 @@ func Open(path string) (*Store, error) {
 	stale, err := applySchema(db, rollupTables...)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("初始化请求账本: %w", err), db.Close())
+	}
+	if _, err := db.Exec(`UPDATE requests SET response_source = CASE WHEN status >= 200 AND status < 400 AND (account != '' OR provider_model != '') THEN 'remote' ELSE 'local' END WHERE response_source = ''`); err != nil {
+		return nil, errors.Join(fmt.Errorf("回填请求来源: %w", err), db.Close())
 	}
 	reads, err := sql.Open("sqlite", dsn+"&_query_only=1")
 	if err != nil {
@@ -435,12 +440,25 @@ func (store *Store) write(batch []write) (err error) {
 				return err
 			}
 			usage := usageOf(info)
-			result, err := tx.Exec(`INSERT OR IGNORE INTO requests (id,time,protocol,path,model,provider_model,response_id,account,status,state,duration_ms,first_event_ms,queue_ms,input_tokens,reasoning_tokens,reply_tokens,total_tokens,tool_calls,error,attempts,thinking,api_key,failure_source,session_mode,session_basis,session_wait_ms,session_wait_timed_out,session_rebuilt,session_rebuild_count,session_rebuild_reason,session_account_switched,session_retry_count,session_trimmed_tokens,session_temp_promoted) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			source := info.ResponseSource
+			if source == "" {
+				if info.Status >= 200 && info.Status < 400 && (info.Account != "" || info.ProviderModel != "") {
+					source = "remote"
+				} else {
+					source = "local"
+				}
+			}
+			peak := 0
+			if info.Status >= 400 || info.State == logging.StateFailed {
+				peak = info.InFlightPeak
+			}
+			result, err := tx.Exec(`INSERT OR IGNORE INTO requests (id,time,protocol,path,model,provider_model,response_id,account,status,state,duration_ms,first_event_ms,queue_ms,input_tokens,reasoning_tokens,reply_tokens,total_tokens,tool_calls,error,attempts,thinking,api_key,failure_source,session_mode,session_basis,session_wait_ms,session_wait_timed_out,session_rebuilt,session_rebuild_count,session_rebuild_reason,session_account_switched,session_retry_count,session_trimmed_tokens,session_temp_promoted,method,response_source,in_flight_peak) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 				info.ID, finishedAt(info).UnixMilli(), info.Protocol, info.Path, info.Model, info.ProviderModel, info.ResponseID,
 				info.Account, info.Status, info.State, info.DurationMS, info.FirstEventMS, info.QueueMS,
 				usage.InputTokens, usage.ReasoningTokens, usage.ReplyTokens, usage.TotalTokens, info.ToolCalls, info.Error, string(encoded), info.Thinking, info.APIKey, info.FailureSource,
 				info.SessionMode, info.SessionBasis, info.SessionWaitMS, boolInt(info.SessionWaitTimedOut), boolInt(info.SessionRebuilt), info.SessionRebuildCount,
-				info.SessionRebuildReason, boolInt(info.SessionSwitched), info.SessionRetryCount, info.SessionTrimmedTokens, boolInt(info.SessionTempPromoted))
+				info.SessionRebuildReason, boolInt(info.SessionSwitched), info.SessionRetryCount, info.SessionTrimmedTokens, boolInt(info.SessionTempPromoted),
+				info.Method, source, peak)
 			if err != nil {
 				return err
 			}

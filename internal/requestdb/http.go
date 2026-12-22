@@ -184,6 +184,82 @@ func ExportHandler(store *Store) gin.HandlerFunc {
 	}
 }
 
+// parseTrafficLogQuery 读取流量日志的搜索、账号、来源、快速筛选与分页参数
+func parseTrafficLogQuery(values url.Values) (TrafficLogQuery, error) {
+	query := TrafficLogQuery{
+		Search: strings.TrimSpace(values.Get("q")), Account: strings.TrimSpace(values.Get("account")),
+		Source: strings.TrimSpace(values.Get("source")), Quick: strings.TrimSpace(values.Get("quick")),
+		Page: 1, PageSize: 50,
+	}
+	if query.Account == "all" {
+		query.Account = ""
+	}
+	switch query.Source {
+	case "", "all":
+		query.Source = ""
+	case "remote", "local":
+	default:
+		return TrafficLogQuery{}, fmt.Errorf("source 必须是 remote 或 local")
+	}
+	switch query.Quick {
+	case "", "all":
+		query.Quick = ""
+	case "chat", "gemini", "claude", "images":
+	default:
+		return TrafficLogQuery{}, fmt.Errorf("quick 必须是 chat、gemini、claude 或 images")
+	}
+	if raw := strings.TrimSpace(values.Get("errors")); raw != "" {
+		onlyErrors, err := strconv.ParseBool(raw)
+		if err != nil {
+			return TrafficLogQuery{}, fmt.Errorf("errors 必须是布尔值")
+		}
+		query.ErrorsOnly = onlyErrors
+	}
+	if raw := strings.TrimSpace(values.Get("page")); raw != "" {
+		page, err := strconv.Atoi(raw)
+		if err != nil || page < 1 {
+			return TrafficLogQuery{}, fmt.Errorf("page 必须是正整数")
+		}
+		query.Page = page
+	}
+	if raw := strings.TrimSpace(values.Get("size")); raw != "" {
+		size, err := strconv.Atoi(raw)
+		if err != nil || size < 1 || size > 500 {
+			return TrafficLogQuery{}, fmt.Errorf("size 必须是 1 到 500 的整数")
+		}
+		query.PageSize = size
+	}
+	return query, nil
+}
+
+// TrafficLogsHandler 处理 GET /api/traffic-logs，返回流量日志分页、筛选与正常/错误统计
+func TrafficLogsHandler(store *Store) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		query, err := parseTrafficLogQuery(c.Request.URL.Query())
+		if err != nil {
+			writeError(c, http.StatusBadRequest, "invalid_request", err.Error())
+			return
+		}
+		page, err := store.TrafficLogs(c.Request.Context(), query)
+		if err != nil {
+			writeError(c, http.StatusInternalServerError, "traffic_logs_failed", err.Error())
+			return
+		}
+		c.JSON(http.StatusOK, page)
+	}
+}
+
+// ClearTrafficLogsHandler 处理 DELETE /api/traffic-logs，清空当前流量日志视图而不删除用量账本
+func ClearTrafficLogsHandler(store *Store) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if _, err := store.ClearTrafficLogs(c.Request.Context()); err != nil {
+			writeError(c, http.StatusInternalServerError, "traffic_clear_failed", err.Error())
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"cleared": true})
+	}
+}
+
 // BodyHandler 处理 GET /api/requests/:id/body，返回请求保存的截断正文
 func BodyHandler(store *Store) gin.HandlerFunc {
 	return func(c *gin.Context) {

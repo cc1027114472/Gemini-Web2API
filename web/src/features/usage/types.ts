@@ -1,4 +1,9 @@
-import type { Attempt, FinishedState, RequestProtocol } from '@/features/requests/types'
+import type {
+  Attempt,
+  FinishedState,
+  RequestProtocol,
+  ResponseSource,
+} from '@/features/requests/types'
 
 // UsageDimension 是用量可筛选与堆叠的维度
 export type UsageDimension = 'model' | 'account' | 'api_key' | 'protocol' | 'state'
@@ -93,6 +98,7 @@ export interface UsageRecord {
   response_id: string
   time: string
   protocol: RequestProtocol
+  method: string
   path: string
   model: string
   provider_model: string
@@ -101,6 +107,8 @@ export interface UsageRecord {
   api_key: string
   api_key_label?: string
   status: number
+  response_source?: ResponseSource
+  in_flight_peak?: number
   state: FinishedState
   duration_ms: number
   first_event_ms: number
@@ -119,4 +127,15 @@ export interface UsageRecord {
 export interface UsageRecordPage {
   items: UsageRecord[]
   next_cursor?: string
+}
+
+// TrafficLogPage 对应 GET /api/traffic-logs，items 为当前页的流量记录，计数为筛选后的总数
+export interface TrafficLogPage {
+  items: UsageRecord[]
+  page: number
+  page_size: number
+  total: number
+  total_pages: number
+  success_count: number
+  error_count: number
 }

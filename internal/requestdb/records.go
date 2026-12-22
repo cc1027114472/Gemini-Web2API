@@ -17,7 +17,8 @@ const recordColumns = `r.id, r.response_id, r.time, r.protocol, r.path, r.model,
  r.duration_ms, r.first_event_ms, r.queue_ms, r.input_tokens, r.reasoning_tokens, r.reply_tokens, r.total_tokens,
  r.tool_calls, r.error, r.failure_source, r.attempts, r.thinking, EXISTS(SELECT 1 FROM request_bodies b WHERE b.id = r.id),
  r.session_mode, r.session_basis, r.session_wait_ms, r.session_wait_timed_out, r.session_rebuilt, r.session_rebuild_count,
- r.session_rebuild_reason, r.session_account_switched, r.session_retry_count, r.session_trimmed_tokens, r.session_temp_promoted`
+ r.session_rebuild_reason, r.session_account_switched, r.session_retry_count, r.session_trimmed_tokens, r.session_temp_promoted,
+ r.method, r.response_source, r.in_flight_peak`
 
 // searchColumns 是关键字匹配的请求记录列
 var searchColumns = []string{"id", "response_id", "model", "provider_model", "account", "error"}
@@ -56,7 +57,8 @@ func scanRecord(rows *sql.Rows) (UsageRecord, error) {
 		&record.Account, &record.APIKey, &record.APIKeyLabel, &record.Status, &record.State, &record.DurationMS, &record.FirstEventMS, &record.QueueMS, &record.InputTokens,
 		&record.ReasoningTokens, &record.ReplyTokens, &record.TotalTokens, &record.ToolCalls, &record.Error, &record.FailureSource, &attempts, &record.Thinking, &record.HasBody,
 		&record.SessionMode, &record.SessionBasis, &record.SessionWaitMS, &waitTimedOut, &rebuilt, &record.SessionRebuildCount,
-		&record.SessionRebuildReason, &switched, &record.SessionRetryCount, &record.SessionTrimmedTokens, &promoted)
+		&record.SessionRebuildReason, &switched, &record.SessionRetryCount, &record.SessionTrimmedTokens, &promoted,
+		&record.Method, &record.ResponseSource, &record.InFlightPeak)
 	if err != nil {
 		return record, err
 	}

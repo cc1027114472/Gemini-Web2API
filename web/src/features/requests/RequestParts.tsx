@@ -92,8 +92,16 @@ function byteLength(text: string) {
   return new TextEncoder().encode(text).length
 }
 
-// RequestBodyView 读取并显示一条已结束请求保存的请求与响应正文，没有保存时说明如何开启
-export function RequestBodyView({ id }: { id: string }) {
+// RequestBodyView 读取并显示一条已结束请求保存的请求与响应正文，没有保存时说明如何开启；可选标题供不同页面覆盖默认的请求/响应正文称呼
+export function RequestBodyView({
+  id,
+  requestLabel,
+  responseLabel,
+}: {
+  id: string
+  requestLabel?: string
+  responseLabel?: string
+}) {
   const m = useMessages(bodyMessages)
   const { language } = useI18n()
   const body = useRequestBody(id)
@@ -108,8 +116,8 @@ export function RequestBodyView({ id }: { id: string }) {
     )
   }
   const parts = [
-    { label: m.request, text: body.data.request, size: body.data.request_size },
-    { label: m.response, text: body.data.response, size: body.data.response_size },
+    { label: requestLabel ?? m.request, text: body.data.request, size: body.data.request_size },
+    { label: responseLabel ?? m.response, text: body.data.response, size: body.data.response_size },
   ]
   return (
     <div className="flex flex-col gap-3">

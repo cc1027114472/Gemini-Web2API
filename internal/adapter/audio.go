@@ -153,6 +153,8 @@ func speechWithFailover(c *gin.Context, pool *balancer.AccountPool, modelID stri
 		}
 		c.Set("account_id", accountID)
 		trace.AccountReady(accountID, modelID)
+		trace.MarkRemote()
+		trace.ObserveInFlight(client.Pending())
 		audio, err := client.Speech(ctx, input, "", format)
 		err = cancelledError(ctx, err)
 		if err == nil {

@@ -2,7 +2,15 @@ import { type ComponentProps, type ReactNode, useLayoutEffect, useRef } from 're
 import { twMerge } from 'tailwind-merge'
 
 // Table 是放在卡片内的数据表，表头 40px、行高 44px，过宽时只在表格内横向滚动；容器窄于 480px 时每行排成卡片，单元格前显示列名
-export function Table({ label, children }: { label: string; children: ReactNode }) {
+export function Table({
+  label,
+  children,
+  scrollClassName,
+}: {
+  label: string
+  children: ReactNode
+  scrollClassName?: string
+}) {
   const table = useRef<HTMLTableElement>(null)
   useLayoutEffect(() => {
     const node = table.current
@@ -16,7 +24,12 @@ export function Table({ label, children }: { label: string; children: ReactNode 
     }
   }, [children])
   return (
-    <div className="relative max-w-full overflow-x-auto [container:data-table/inline-size]">
+    <div
+      className={twMerge(
+        'relative max-w-full overflow-x-auto [container:data-table/inline-size]',
+        scrollClassName,
+      )}
+    >
       <table ref={table} aria-label={label} className="data-table w-full border-collapse text-base">
         {children}
       </table>

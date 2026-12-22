@@ -143,6 +143,8 @@ func Mount(router *gin.Engine, deps Deps) {
 	api.GET("/usage", requestdb.UsageHandler(deps.Store))
 	api.GET("/usage/records", requestdb.RecordsHandler(deps.Store))
 	api.GET("/usage/records.csv", requestdb.ExportHandler(deps.Store))
+	api.GET("/traffic-logs", requestdb.TrafficLogsHandler(deps.Store))
+	api.DELETE("/traffic-logs", requestdb.ClearTrafficLogsHandler(deps.Store))
 	api.GET("/config", func(c *gin.Context) { c.JSON(http.StatusOK, h.Settings.View()) })
 	api.PUT("/config", h.updateConfig)
 	api.GET("/proxies", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"proxies": h.Accounts.ProxyStatus()}) })

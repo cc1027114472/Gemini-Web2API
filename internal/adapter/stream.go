@@ -696,6 +696,8 @@ func runGenerationAttempts(
 				return runGenerationWithClient(ctx, pool, client, accountID, hedgeSessionKey, true, requestedModel, responseID, media, thinkingLevel, bridge, prepare, emit)
 			}}
 		}
+		trace.MarkRemote()
+		trace.ObserveInFlight(client.Pending())
 		result, winnerID, err := raceFirstEvent(ctx, pool, requestedModel, client, accountID, releaseRequest, run, onEvent, target)
 		accountID = winnerID
 		if err == nil {

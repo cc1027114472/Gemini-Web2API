@@ -82,6 +82,8 @@ type RequestInfo struct {
 	Account             string    `json:"account,omitempty"`
 	APIKey              string    `json:"api_key,omitempty"`
 	APIKeyMask          string    `json:"api_key_mask,omitempty"`
+	ResponseSource      string    `json:"response_source,omitempty"`
+	InFlightPeak        int       `json:"in_flight_peak,omitempty"`
 	Stream              bool      `json:"stream"`
 	Status              int       `json:"status,omitempty"`
 	StartedAt           time.Time `json:"started_at"`
@@ -656,6 +658,33 @@ func (r *Request) SetResult(providerModel string, conversationID string, finishR
 	r.mu.Unlock()
 }
 
+// SetResponseSource 记录响应来源：remote 表示已向上游账号发起请求，local 表示本地拦截或前置失败
+func (r *Request) SetResponseSource(source string) {
+	if r == nil || source == "" {
+		return
+	}
+	r.mu.Lock()
+	r.info.ResponseSource = source
+	r.mu.Unlock()
+}
+
+// MarkRemote 标记请求已向上游账号发起请求
+func (r *Request) MarkRemote() {
+	r.SetResponseSource("remote")
+}
+
+// ObserveInFlight 记录该请求所见账号并发占用数的峰值
+func (r *Request) ObserveInFlight(count int) {
+	if r == nil || count <= 0 {
+		return
+	}
+	r.mu.Lock()
+	if count > r.info.InFlightPeak {
+		r.info.InFlightPeak = count
+	}
+	r.mu.Unlock()
+}
+
 // SetToolCalls 记录本次输出的函数调用数
 func (r *Request) SetToolCalls(count int) {
 	if r == nil {
@@ -756,6 +785,13 @@ func (r *Request) Finish(httpStatus int, clientGone bool) RequestInfo {
 		r.info.State, r.info.Status = StateToolCalls, httpStatus
 	default:
 		r.info.State, r.info.Status = StateCompleted, httpStatus
+	}
+	if r.info.ResponseSource == "" {
+		if r.info.Status >= 200 && r.info.Status < 400 && (r.info.Account != "" || r.info.ProviderModel != "") {
+			r.info.ResponseSource = "remote"
+		} else {
+			r.info.ResponseSource = "local"
+		}
 	}
 	stage := r.info.Stage
 	r.phase = phaseDone
