@@ -72,6 +72,7 @@ type Client struct {
 
 	bootstrapMu sync.RWMutex
 	bootstrap   *Bootstrap
+	bootstrapAt atomic.Int64
 	uploadCache uploadCache
 
 	cookieMu sync.Mutex
@@ -82,7 +83,11 @@ type Client struct {
 	refresh     func(context.Context) ([]Cookie, error)
 	rotateBound func(context.Context, func() []Cookie, func(*http.Request) (int, http.Header, error)) (time.Duration, error)
 	refreshSlot *semaphore.Weighted
-	// cookieVersion 是续签成功的次数，请求发出前读取，续签时与之比较以复用其他请求刚完成的续签
+	// lastRotateAt 是最近一次执行 RotateCookies（或首次初始化基线）的时间戳（UnixNano）
+	lastRotateAt atomic.Int64
+	lazyRotMu    sync.Mutex
+	lazyRotation *cookieRotation
+	// cookieVersion 是续签或会话恢复成功的次数，请求发出前读取，恢复时与之比较以复用其他请求刚完成的恢复
 	cookieVersion atomic.Uint64
 	// telemetry 管理页面统计上报与界面事件会话状态
 	telemetry *telemetryState
@@ -341,12 +346,21 @@ func (c *Client) init(ctx context.Context, allowRefresh bool) error {
 	req := resp.Request
 	if resp.StatusCode != http.StatusOK {
 		protocolErr := responseStatusError(resp, "打开 Gemini 页面")
-		if allowRefresh && renewable(protocolErr) && c.refresh != nil {
-			resp.Body.Close()
-			if err := c.refreshCookies(ctx, version); err != nil {
-				return err
+		if allowRefresh {
+			if renewable(protocolErr) && c.refresh != nil {
+				resp.Body.Close()
+				if err := c.refreshCookies(ctx, version); err != nil {
+					return err
+				}
+				return c.init(ctx, false)
 			}
-			return c.init(ctx, false)
+			if c.refresh == nil && !c.guest && IsAuthenticationError(protocolErr) {
+				resp.Body.Close()
+				if rotErr := c.rotateCookiesOnce(ctx); rotErr == nil {
+					return c.init(ctx, false)
+				}
+				return protocolErr
+			}
 		}
 		resp.Body.Close()
 		return protocolErr
@@ -362,11 +376,18 @@ func (c *Client) init(ctx context.Context, allowRefresh bool) error {
 	}
 	if err != nil {
 		if errors.Is(err, errBootstrapSignedOut) {
-			if allowRefresh && c.refresh != nil {
-				if err := c.refreshCookies(ctx, version); err != nil {
-					return err
+			if allowRefresh {
+				if c.refresh != nil {
+					if err := c.refreshCookies(ctx, version); err != nil {
+						return err
+					}
+					return c.init(ctx, false)
 				}
-				return c.init(ctx, false)
+				if !c.guest {
+					if rotErr := c.rotateCookiesOnce(ctx); rotErr == nil {
+						return c.init(ctx, false)
+					}
+				}
 			}
 			return retryableProtocolError(ErrSignedOut.Error(), ErrSignedOut)
 		}
@@ -410,11 +431,18 @@ func (c *Client) init(ctx context.Context, allowRefresh bool) error {
 		}
 	}
 	if err != nil {
-		if allowRefresh && renewable(err) && c.refresh != nil {
-			if err := c.refreshCookies(ctx, version); err != nil {
-				return err
+		if allowRefresh {
+			if renewable(err) && c.refresh != nil {
+				if err := c.refreshCookies(ctx, version); err != nil {
+					return err
+				}
+				return c.init(ctx, false)
 			}
-			return c.init(ctx, false)
+			if c.refresh == nil && !c.guest && IsAuthenticationError(err) {
+				if rotErr := c.rotateCookiesOnce(ctx); rotErr == nil {
+					return c.init(ctx, false)
+				}
+			}
 		}
 		return retryableProtocolError(err.Error(), err)
 	}
@@ -444,6 +472,9 @@ func (c *Client) init(ctx context.Context, allowRefresh bool) error {
 	c.bootstrapMu.Lock()
 	c.bootstrap = &bootstrap
 	c.bootstrapMu.Unlock()
+	nowNano := time.Now().UnixNano()
+	c.bootstrapAt.Store(nowNano)
+	c.lastRotateAt.CompareAndSwap(0, nowNano)
 	c.timer.mu.Lock()
 	c.timer.origin = time.Now()
 	c.timer.last = 0
@@ -463,6 +494,11 @@ func (c *Client) Stream(ctx context.Context, request GenerateRequest, emit func(
 }
 
 func (c *Client) stream(ctx context.Context, request GenerateRequest, emit func(Event) error, allowRefresh bool) error {
+	if allowRefresh && !c.guest {
+		if err := c.ensureFreshSession(ctx); err != nil {
+			return err
+		}
+	}
 	version := c.cookieVersion.Load()
 	bootstrap, err := c.bootstrapSnapshot()
 	if err != nil {
@@ -510,7 +546,7 @@ func (c *Client) stream(ctx context.Context, request GenerateRequest, emit func(
 	trace.SetThinking(request.ThinkingLevel.String())
 	uploadStarted := time.Now()
 	uploadFailed := func(err error) error {
-		if allowRefresh && renewable(err) && c.refresh != nil {
+		if allowRefresh && c.canRecover(err) {
 			return c.restream(ctx, version, request, emit)
 		}
 		return err
@@ -656,7 +692,7 @@ func (c *Client) stream(ctx context.Context, request GenerateRequest, emit func(
 		if retried, retryErr := retryUploadCache(err); retried {
 			return retryErr
 		}
-		if allowRefresh && renewable(err) && c.refresh != nil {
+		if allowRefresh && c.canRecover(err) {
 			return c.restream(ctx, version, request, emit)
 		}
 		var protocolErr *ProtocolError
@@ -785,7 +821,7 @@ func (c *Client) stream(ctx context.Context, request GenerateRequest, emit func(
 				return retryErr
 			}
 		}
-		if allowRefresh && !guard.Emitted() && renewable(err) && c.refresh != nil {
+		if allowRefresh && !guard.Emitted() && c.canRecover(err) {
 			return c.restream(ctx, version, request, emit)
 		}
 		return err
@@ -802,12 +838,9 @@ func (c *Client) stream(ctx context.Context, request GenerateRequest, emit func(
 	return nil
 }
 
-// restream 续签 Cookie、重新初始化后重发生成请求，重发时不再续签
+// restream 恢复会话（有续签材料时续签，纯 Cookie 号则按需轮换 1PSIDTS 并重读首页确认是否真过期）后重发生成请求，重发时不再恢复
 func (c *Client) restream(ctx context.Context, version uint64, request GenerateRequest, emit func(Event) error) error {
-	if err := c.refreshCookies(ctx, version); err != nil {
-		return err
-	}
-	if err := c.init(ctx, false); err != nil {
+	if err := c.recoverSession(ctx, version); err != nil {
 		return err
 	}
 	return c.stream(ctx, request, emit, false)
@@ -1407,9 +1440,17 @@ func ProbeProxy(ctx context.Context, proxyURL string) (time.Duration, error) {
 	return time.Since(started), nil
 }
 
-// renewable 判断错误是否续签后重试：会话失效的 401、403 与人机验证页拦截
+// renewable 判断错误是否续签后重试：会话失效的 401、403、未登录标记与人机验证页拦截
 func renewable(err error) bool {
-	return isAuthenticationError(err) || errors.Is(err, ErrCaptcha)
+	return IsAuthenticationError(err) || errors.Is(err, ErrCaptcha)
+}
+
+// canRecover 判断错误是否可通过会话恢复后重试：有续签材料的账号覆盖认证错误与人机验证，纯 Cookie 账号覆盖所有认证/未登录错误以确认是否为真死号
+func (c *Client) canRecover(err error) bool {
+	if c.refresh != nil {
+		return renewable(err)
+	}
+	return !c.guest && IsAuthenticationError(err)
 }
 
 // freeTier 报告账号是否为免费账号，免费账号的回答与未登录会话来自同一模型

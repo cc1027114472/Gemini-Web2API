@@ -15,6 +15,8 @@ import (
 
 	http "github.com/bogdanfinn/fhttp"
 	"google.golang.org/protobuf/encoding/protowire"
+
+	"github.com/Mag1cFall/Gemini-Web2API/internal/logging"
 )
 
 const (
@@ -72,8 +74,6 @@ type CookieRotator struct {
 	client       *Client
 	rotation     *cookieRotation
 	nextRotateAt time.Time
-	// rotated 表示已轮换过，第一轮紧接启动或恢复时的初始化，会话有效时不重读账号状态
-	rotated bool
 }
 
 // NewCookieRotator 创建账号的 Cookie 轮换器
@@ -81,28 +81,24 @@ func NewCookieRotator(client *Client) *CookieRotator {
 	return &CookieRotator{client: client}
 }
 
-// Rotate 轮换 __Secure-1PSIDTS 并经 ListAccounts 确认会话有效，释放请求槽后重读账号状态，返回下次轮换前的等待时间；会话失效且账号带续签材料时在请求槽内续签并重读
+// Rotate 对齐真实挂机浏览器标签页：按服务端间隔仅轮换 __Secure-1PSIDTS 并经 ListAccounts 确认会话有效，不再定期整页重读 /app 或查额度；仅在会话失效且账号带续签材料时续签并重读首页参数
 func (r *CookieRotator) Rotate(ctx context.Context) (time.Duration, error) {
-	reload, wait, err := r.rotateSession(ctx)
-	if err == nil && reload {
-		err = r.client.reload(ctx)
-	}
-	return wait, err
+	return r.rotateSession(ctx)
 }
 
-// rotateSession 在账号请求槽内按各自到期时间刷新设备绑定 Cookie 与轮换页 Cookie，会话失效时续签并重读，返回是否还需重读账号状态与下次等待时间
-func (r *CookieRotator) rotateSession(ctx context.Context) (bool, time.Duration, error) {
+// rotateSession 在账号请求槽内按各自到期时间刷新设备绑定 Cookie 与轮换页 Cookie，仅在会话失效续签后重读首页参数，返回下次等待时间
+func (r *CookieRotator) rotateSession(ctx context.Context) (time.Duration, error) {
 	c := r.client
 	release, err := c.AcquireRequest(ctx)
 	if err != nil {
-		return false, r.interval(), err
+		return r.interval(), err
 	}
 	defer release()
 
 	var boundWait time.Duration
 	if c.rotateBound != nil {
 		if boundWait, err = c.rotateBound(ctx, c.cookieSnapshot, c.sendBound); err != nil {
-			return false, max(boundWait, minRotationInterval), err
+			return max(boundWait, minRotationInterval), err
 		}
 	}
 	now := time.Now()
@@ -111,33 +107,31 @@ func (r *CookieRotator) rotateSession(ctx context.Context) (bool, time.Duration,
 		if boundWait > 0 && boundWait < wait {
 			wait = boundWait
 		}
-		return false, max(wait, minRotationInterval), nil
+		return max(wait, minRotationInterval), nil
 	}
 
-	first := !r.rotated
-	r.rotated = true
 	version := c.cookieVersion.Load()
 	err = r.rotate(ctx)
 	if err == nil {
 		wait := r.scheduleNext(time.Now(), boundWait)
 		listed, signedIn, err := c.listAccountsSignedIn(ctx)
 		if err != nil {
-			return false, wait, err
+			return wait, err
 		}
 		if signedIn || !listed {
-			return !first, wait, nil
+			return wait, nil
 		}
 		if c.refresh == nil {
-			return false, wait, retryableProtocolError(ErrSignedOut.Error(), ErrSignedOut)
+			return wait, retryableProtocolError(ErrSignedOut.Error(), ErrSignedOut)
 		}
 	} else if !isAuthenticationError(err) || c.refresh == nil {
-		return false, r.scheduleNext(time.Now(), boundWait), err
+		return r.scheduleNext(time.Now(), boundWait), err
 	}
 	if err := c.refreshCookies(ctx, version); err != nil {
-		return false, r.scheduleNext(time.Now(), boundWait), err
+		return r.scheduleNext(time.Now(), boundWait), err
 	}
 	r.rotation = nil
-	return false, r.scheduleNext(time.Now(), boundWait), c.reload(ctx)
+	return r.scheduleNext(time.Now(), boundWait), c.reload(ctx)
 }
 
 // scheduleNext 返回下次轮换前的等待时间：设备绑定 Cookie 先于轮换页间隔到期时记下轮换页的到期时间并返回绑定 Cookie 的等待时间
@@ -151,14 +145,139 @@ func (r *CookieRotator) scheduleNext(now time.Time, boundWait time.Duration) tim
 	return interval
 }
 
-// reload 重读首页、模型目录、偏好与用量，让目录、偏好与上下文窗口跟上账号变化，失败时保留原有 bootstrap
+// reload 重读首页、模型目录与偏好，让目录、偏好与上下文窗口跟上账号变化；不再自动查询用量，用量改为仅手动获取
 func (c *Client) reload(ctx context.Context) error {
+	return c.init(ctx, false)
+}
+
+// lazyRotateInterval 与 lazyBootstrapInterval 是按需懒刷新的阈值：平时不跑后台保活，仅在真正收到业务请求且距上次刷新超时后才模拟打开页面刷新
+const (
+	lazyRotateInterval    = 15 * time.Minute
+	lazyBootstrapInterval = 6 * time.Hour
+)
+
+// rotateCookiesOnce 在不占用请求槽的情况下执行一次轻量 RotateCookies，用于按需懒刷新与 401/403 恢复；若缓存的轮换页参数已过期则自动清空并重拉一次轮换页
+func (c *Client) rotateCookiesOnce(ctx context.Context) error {
+	c.lazyRotMu.Lock()
+	defer c.lazyRotMu.Unlock()
+	hadCached := c.lazyRotation != nil
+	body, err := c.sendLazyRotateLocked(ctx)
+	if err != nil {
+		c.lazyRotation = nil
+		if hadCached && !errors.Is(err, ErrTransport) && ctx.Err() == nil {
+			body, err = c.sendLazyRotateLocked(ctx)
+			if err != nil {
+				c.lazyRotation = nil
+				return err
+			}
+		} else {
+			return err
+		}
+	}
+	if interval, ok := rotationInterval(body); ok && c.lazyRotation != nil {
+		c.lazyRotation.interval = interval
+	}
+	c.lastRotateAt.Store(time.Now().UnixNano())
+	return nil
+}
+
+func (c *Client) sendLazyRotateLocked(ctx context.Context) ([]byte, error) {
+	if c.lazyRotation == nil {
+		rotation, err := c.loadRotationPage(ctx)
+		if err != nil {
+			return nil, err
+		}
+		c.lazyRotation = &rotation
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpointRotateCookies, strings.NewReader(c.lazyRotation.body))
+	if err != nil {
+		return nil, err
+	}
+	c.applyChromeHeaders(req, true)
+	req.Header.Set("pragma", "no-cache")
+	req.Header.Set("cache-control", "no-cache")
+	req.Header.Set("content-type", "application/json")
+	req.Header.Set("accept", "*/*")
+	req.Header.Set("origin", "https://accounts.google.com")
+	req.Header.Set("sec-fetch-site", "same-origin")
+	req.Header.Set("sec-fetch-mode", "same-origin")
+	req.Header.Set("sec-fetch-dest", "empty")
+	req.Header.Set("referer", endpointRotateCookiesPage)
+	req.Header.Set("accept-encoding", "gzip, deflate, br, zstd")
+	req.Header.Set("priority", "u=1, i")
+	req.Header[http.HeaderOrderKey] = rotateHeaderOrder
+	req.Header[http.PHeaderOrderKey] = pseudoHeaderOrder
+	return c.doRotationRequest(req, "刷新登录 Cookie")
+}
+
+// ensureFreshSession 在处理真实业务请求前按需懒刷新：平时 0 后台请求，只有距离上次 RotateCookies 超 15 分钟或首页 bootstrap 超 6 小时才更新
+func (c *Client) ensureFreshSession(ctx context.Context) error {
+	bootNano := c.bootstrapAt.Load()
+	if bootNano == 0 {
+		return nil
+	}
+	needInit := time.Since(time.Unix(0, bootNano)) > lazyBootstrapInterval
+	lastRot := c.lastRotateAt.Load()
+	needRotate := lastRot > 0 && time.Since(time.Unix(0, lastRot)) > lazyRotateInterval
+	if !needRotate && !needInit {
+		return nil
+	}
+	if err := c.refreshSlot.Acquire(ctx, 1); err != nil {
+		return err
+	}
+	defer c.refreshSlot.Release(1)
+	if bootNano = c.bootstrapAt.Load(); bootNano > 0 && time.Since(time.Unix(0, bootNano)) > lazyBootstrapInterval {
+		needInit = true
+	} else {
+		needInit = false
+	}
+	if lastRot = c.lastRotateAt.Load(); lastRot > 0 && time.Since(time.Unix(0, lastRot)) > lazyRotateInterval {
+		if err := c.rotateCookiesOnce(ctx); err != nil {
+			if IsAuthenticationError(err) {
+				// 1PSIDTS 可能已过时，转交 init(ctx, false) 确认主 Cookie 是否真正失效
+				needInit = true
+			} else {
+				logging.Debug(c.accountID, "按需 RotateCookies 失败，暂沿用现有会话", "错误", err)
+			}
+		}
+	}
+	if needInit {
+		if err := c.init(ctx, false); err != nil {
+			return err
+		}
+		c.ObserveCatalog()
+		c.cookieVersion.Add(1)
+	}
+	return nil
+}
+
+// recoverSession 在业务请求遇到 401/403 时做一次真死号确认与恢复：有续签材料的走 OAuth 续签，纯 Cookie 号先尝试 RotateCookies 再重拉首页；若仍失败则确认主 Cookie 真已过期
+func (c *Client) recoverSession(ctx context.Context, version uint64) error {
+	if c.refresh != nil {
+		if err := c.refreshCookies(ctx, version); err != nil {
+			return err
+		}
+		if err := c.init(ctx, false); err != nil {
+			return err
+		}
+		c.ObserveCatalog()
+		return nil
+	}
+	if err := c.refreshSlot.Acquire(ctx, 1); err != nil {
+		return err
+	}
+	defer c.refreshSlot.Release(1)
+	if c.cookieVersion.Load() != version {
+		return nil
+	}
+	if err := c.rotateCookiesOnce(ctx); err != nil && !IsAuthenticationError(err) {
+		logging.Debug(c.accountID, "会话恢复时 RotateCookies 失败，继续重拉首页确认", "错误", err)
+	}
 	if err := c.init(ctx, false); err != nil {
 		return err
 	}
-	if _, err := c.FetchUsage(ctx); err != nil && !errors.Is(err, ErrUsageUnavailable) {
-		return err
-	}
+	c.ObserveCatalog()
+	c.cookieVersion.Add(1)
 	return nil
 }
 

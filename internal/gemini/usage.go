@@ -150,6 +150,11 @@ func (c *Client) FetchUsage(ctx context.Context) (UsageInfo, error) {
 }
 
 func (c *Client) fetchUsage(ctx context.Context, allowRefresh bool) (UsageInfo, error) {
+	if allowRefresh && !c.guest {
+		if err := c.ensureFreshSession(ctx); err != nil {
+			return UsageInfo{}, err
+		}
+	}
 	version := c.cookieVersion.Load()
 	bootstrap, err := c.bootstrapSnapshot()
 	if err != nil {
@@ -159,9 +164,9 @@ func (c *Client) fetchUsage(ctx context.Context, allowRefresh bool) (UsageInfo, 
 	renew := false
 	switch {
 	case err != nil:
-		renew = renewable(err)
+		renew = c.canRecover(err)
 	case bytes.Contains(body, []byte("accounts.google.com")):
-		err, renew = retryableProtocolError(ErrSignedOut.Error(), ErrSignedOut), true
+		err, renew = retryableProtocolError(ErrSignedOut.Error(), ErrSignedOut), !c.guest
 	default:
 		var usage UsageInfo
 		usage, err = decodeUsageResponse(body)
@@ -171,15 +176,12 @@ func (c *Client) fetchUsage(ctx context.Context, allowRefresh bool) (UsageInfo, 
 		if _, err = c.fetchPreferences(ctx, bootstrap); err == nil {
 			return UsageInfo{}, ErrUsageUnavailable
 		}
-		renew = renewable(err)
+		renew = c.canRecover(err)
 	}
-	if !renew || !allowRefresh || c.refresh == nil {
+	if !renew || !allowRefresh {
 		return UsageInfo{}, err
 	}
-	if err := c.refreshCookies(ctx, version); err != nil {
-		return UsageInfo{}, err
-	}
-	if err := c.init(ctx, false); err != nil {
+	if err := c.recoverSession(ctx, version); err != nil {
 		return UsageInfo{}, err
 	}
 	return c.fetchUsage(ctx, false)

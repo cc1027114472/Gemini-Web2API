@@ -297,12 +297,9 @@ func (m *Manager) launch(account auth.LoadedAccount, previous *managed, firstDon
 		return
 	}
 
-	if account.OAuth != nil {
-		renewal := newChromeRenewal(account)
-		entry.renewal = renewal
-		account.Source.Refresh = renewal.refresh
-		account.Source.RotateBound = renewal.rotateBound
-	}
+	// 已按策略放弃自动续签与设备绑定 Cookie 保活：账号真正过期后标记失效，等待人工重新登录上传
+	account.Source.Refresh = nil
+	account.Source.RotateBound = nil
 	account.Source.Concurrency = settings.Concurrency
 	client, err := gemini.NewClient(account.Source, account.ProxyURL, settings.SaveHistory)
 	if err != nil {
@@ -337,17 +334,11 @@ func retryInterval(configured time.Duration, err error) time.Duration {
 	return configured
 }
 
-// run 初始化账号直到成功，之后按轮换页给出的间隔轮换 Cookie 直到 ctx 结束；首轮初始化结束时换下 previous
+// run 仅在启动或重载时初始化账号一次；已放弃后台 Cookie 轮换与保活，账号就绪后直接结束，真正过期后由人工重新登录上传
 func (m *Manager) run(ctx context.Context, account auth.LoadedAccount, client *gemini.Client, previous *managed, firstDone func()) {
 	first := sync.OnceFunc(firstDone)
 	defer first()
 	for {
-		if m.state(account.ID) == balancer.StateAuthRequired && m.waitingForChrome(account.ID) {
-			if !sleep(ctx, rotationWait(chromeWaitInterval)) {
-				return
-			}
-			continue
-		}
 		settings := m.Settings()
 		started := time.Now()
 		err := initialize(ctx, client, settings.InitTimeout)
@@ -360,17 +351,20 @@ func (m *Manager) run(ctx context.Context, account auth.LoadedAccount, client *g
 			client.ObserveCatalog()
 			m.pool.MarkReady(account.ID)
 			logReady(account, client, time.Since(started))
-			break
+			first()
+			return
 		}
 		err = withAccountProxyHint(account.ProxyURL, err)
-		retry := retryInterval(settings.RetryInterval, err)
 		if gemini.IsAuthenticationError(err) {
-			if m.waitingForChrome(account.ID) {
-				retry = rotationWait(chromeWaitInterval)
-			} else if account.OAuth == nil {
-				retry = max(retry, time.Hour)
+			if m.pool.MarkFailed(account.ID, err) {
+				logging.Error(account.ID, "账号会话已失效（已关闭自动刷新与保活，等待人工重新登录上传）", "耗时", time.Since(started), "错误", err)
+			} else {
+				logging.Debug(account.ID, "账号初始化鉴权失败", "错误", err)
 			}
+			first()
+			return
 		}
+		retry := retryInterval(settings.RetryInterval, err)
 		if m.pool.MarkFailed(account.ID, err) {
 			logging.Error(account.ID, "账号初始化失败", "耗时", time.Since(started), "下次重试", retry, "错误", err)
 		} else {
@@ -378,66 +372,6 @@ func (m *Manager) run(ctx context.Context, account auth.LoadedAccount, client *g
 		}
 		first()
 		if !sleep(ctx, retry) {
-			return
-		}
-	}
-	first()
-
-	rotator := gemini.NewCookieRotator(client)
-	for {
-		if !m.waitCaptchaCooldown(ctx, account.ID) {
-			return
-		}
-		if m.state(account.ID) == balancer.StateAuthRequired && m.waitingForChrome(account.ID) {
-			if !sleep(ctx, rotationWait(chromeWaitInterval)) {
-				return
-			}
-			continue
-		}
-		started := time.Now()
-		before := catalogOf(client)
-		next, err := rotator.Rotate(ctx)
-		if ctx.Err() != nil {
-			return
-		}
-		state := m.state(account.ID)
-		switch {
-		case err == nil:
-			client.ObserveCatalog()
-			logCatalogChange(account.ID, before, catalogOf(client))
-			if state == balancer.StateAuthRequired || state == balancer.StateUnavailable {
-				m.pool.MarkReady(account.ID)
-				logging.Info(account.ID, "账号恢复就绪", "耗时", time.Since(started))
-			} else {
-				m.pool.ClearBackgroundError(account.ID)
-			}
-			logging.Debug(account.ID, "Cookie 轮换完成", "耗时", time.Since(started), "下次", next)
-			if target := chromeVersionFor(account.ID); target != client.ChromeVersion() {
-				logging.Info(account.ID, "Chrome 版本池前进，替换账号客户端", "旧版本", client.ChromeVersion(), "新版本", target)
-				go m.replaceClient(account.ID, client)
-				return
-			}
-		case rotationTooSoon(err):
-			logging.Debug(account.ID, "Cookie 轮换过早", "下次", next)
-		case gemini.IsAuthenticationError(err):
-			if account.OAuth == nil {
-				next = max(next, time.Hour)
-			}
-			if m.pool.MarkFailed(account.ID, err) {
-				logging.Warn(account.ID, "账号会话失效", "下次检查", next, "错误", err)
-			}
-		case errors.Is(err, gemini.ErrAccountRestricted):
-			if m.pool.MarkFailed(account.ID, err) {
-				logging.Warn(account.ID, "账号不可用", "下次检查", next, "错误", err)
-			}
-		case errors.Is(err, gemini.ErrCaptcha):
-			m.pool.ReportFailure(account.ID, "", err)
-			continue
-		default:
-			m.pool.RecordError(account.ID, err)
-			logging.Warn(account.ID, "Cookie 轮换失败", "下次", next, "错误", err)
-		}
-		if !sleep(ctx, rotationWait(next)) {
 			return
 		}
 	}
@@ -501,17 +435,11 @@ func (m *Manager) waitingForChrome(accountID string) bool {
 	return entry != nil && entry.renewal != nil && entry.renewal.waitingForChrome()
 }
 
-// initialize 读取首页参数、模型目录、偏好与用量；官网不提供该账号用量数据时（例如 Google Workspace 账号）照常就绪
+// initialize 读取首页参数、模型目录与偏好；不再在启动或恢复时自动查询用量，账号层级直接由模型目录推导，用量仅在管理后台手动刷新
 func initialize(ctx context.Context, client *gemini.Client, timeout time.Duration) error {
 	initContext, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	if err := client.Init(initContext); err != nil {
-		return err
-	}
-	if _, err := client.FetchUsage(initContext); err != nil && !errors.Is(err, gemini.ErrUsageUnavailable) {
-		return err
-	}
-	return nil
+	return client.Init(initContext)
 }
 
 // rotationTooSoon 判断轮换失败是否为距上次轮换过近的 429，排除人机验证拦截
@@ -877,9 +805,8 @@ func (m *Manager) TemporaryClient(ctx context.Context, accountID string) (*gemin
 		proxy = ""
 	}
 	account.ProxyURL = proxy
-	if account.OAuth != nil {
-		account.Source.Refresh = newChromeRenewal(account).refresh
-	}
+	account.Source.Refresh = nil
+	account.Source.RotateBound = nil
 	account.Source.Concurrency = settings.Concurrency
 	client, err := gemini.NewClient(account.Source, proxy, settings.SaveHistory)
 	if err != nil {
